@@ -1,0 +1,228 @@
+{
+  "success": true,
+  "validation_id": "88e4aa4b89cf49ba9cce3dd1a0964fce",
+  "job_status": "COMPLETED",
+  "progress_pct": 100.0,
+  "stage": "Validation finished",
+  "validation_status": "FAIL",
+  "setup_ready": false,
+  "can_start_analysis": false,
+  "test_video": {
+    "filename": "setup.mp4",
+    "fps": 60.0,
+    "declared_fps": 60.0,
+    "resolution": "1080x1920",
+    "duration_seconds": 6.0,
+    "frames": 360,
+    "timing_source": "ffprobe",
+    "fps_warning": false,
+    "fps_warning_message": null
+  },
+  "player_id": "PLAYER123",
+  "operator_id": "OP1",
+  "device_id": "PHONE1",
+  "venue_id": "GROUND1",
+  "queued_at": "2026-12-08T11:23:44.875355+00:00",
+  "attempts": 1,
+  "validation_timestamp": "2026-12-08T11:23:56.196658+00:00",
+  "checks": {
+    "near_wicket": {
+      "status": "FAIL",
+      "reason": "near wicket: only 2 of 3 stumps verified",
+      "details": {
+        "detection_fraction": 1.0,
+        "height_px": 473.2,
+        "box": [
+          419.1,
+          1233.6,
+          576.6,
+          1706.8
+        ],
+        "stumps": 2,
+        "bails": 0,
+        "frames_checked": 12
+      },
+      "label": "Near wicket - 3 stumps + 2 bails"
+    },
+    "far_wicket": {
+      "status": "PASS",
+      "reason": "3 stumps and 2 bails verified",
+      "details": {
+        "detection_fraction": 1.0,
+        "height_px": 84.2,
+        "box": [
+          543.5,
+          576.4,
+          570.3,
+          660.6
+        ],
+        "stumps": 3,
+        "bails": 2,
+        "frames_checked": 12
+      },
+      "label": "Far wicket - 3 stumps + 2 bails"
+    },
+    "near_crease": {
+      "status": "PASS",
+      "reason": "visible, 1.22 m in front of the near wicket",
+      "details": {
+        "coverage": 0.962,
+        "image_y": 1417.7,
+        "distance_from_near_wicket_m": 1.22
+      },
+      "label": "Near popping crease"
+    },
+    "far_crease": {
+      "status": "PASS",
+      "reason": "visible, about 1.3 m in front of the far bowling crease",
+      "details": {
+        "coverage": 0.876,
+        "image_y": 672.1,
+        "expected_spacing_px": 11.5,
+        "distance_from_far_wicket_m": 1.26
+      },
+      "label": "Far popping crease"
+    },
+    "middle_stump_alignment": {
+      "status": "FAIL",
+      "reason": "the middle stump cannot be identified: 3 stumps must be visible at both ends",
+      "details": {},
+      "label": "Middle stump alignment"
+    },
+    "camera_alignment": {
+      "status": "PASS",
+      "reason": "camera 1.8 m high, 3.86 m behind the near wicket; full pitch geometry visible",
+      "details": {
+        "height_m": 1.8,
+        "behind_near_wicket_m": 3.86,
+        "lateral_offset_m": 0.1
+      },
+      "label": "Camera alignment"
+    },
+    "camera_stability": {
+      "status": "PASS",
+      "reason": "stable: largest movement 0.01 px",
+      "details": {
+        "measurements": 71,
+        "unmeasured_fraction": 0.0,
+        "max_frame_to_frame_px": 0.0,
+        "max_drift_px": 0.01,
+        "max_rotation_deg": 0.0,
+        "limit_frame_to_frame_px": 3.5,
+        "limit_drift_px": 10.0
+      },
+      "label": "Camera stability"
+    },
+    "video_quality": {
+      "status": "PASS",
+      "reason": "1080x1920 at 60.0 FPS, sharp and well exposed",
+      "details": {
+        "resolution": "1080x1920",
+        "actual_fps": 60.0,
+        "declared_fps": 60.0,
+        "timing_source": "ffprobe",
+        "irregular_frame_fraction": 0.0,
+        "blur_metric": 0.179,
+        "blurry_frame_fraction": 0.0,
+        "mean_brightness": 155.1,
+        "clipped_white_fraction": 0.001,
+        "clipped_black_fraction": 0.0
+      },
+      "label": "Focus, exposure and FPS"
+    },
+    "metric_calibration": {
+      "status": "PASS",
+      "reason": "calibrated, reprojection error 0.08 px (focal length estimated from the scene)",
+      "details": {
+        "status": "valid",
+        "method": "white creases + wicket bases (pose solved from explicit ground constraints)",
+        "pitch_length_m": 20.12,
+        "reprojection_rms_px": 0.08,
+        "reprojection_limit_px": 5.0,
+        "intrinsics": "estimated_from_ground_plane",
+        "focal_length_px": 2839.8,
+        "drs_line_valid": true,
+        "camera_position": {
+          "height_m": 1.8,
+          "behind_near_wicket_m": 3.86,
+          "lateral_offset_m": 0.1
+        },
+        "warnings": [
+          "20.12 m wicket distance is a FIT constraint here (not an independent check)",
+          "camera intrinsics are ESTIMATED from the scene (f = 2840 px, +/-3.1%, principal point at the centre, no lens distortion). Supply CAMERA_INTRINSICS_PATH for trustworthy 3-D."
+        ]
+      },
+      "label": "Metric calibration"
+    },
+    "continuous_verification": {
+      "status": "FAIL",
+      "reason": "conditions held for only 0.0 of 5.0 s (middle stump alignment not valid)",
+      "details": {
+        "duration_seconds": 0.0,
+        "longest_run_seconds": 0.0,
+        "required_seconds": 5.0,
+        "frames_checked": 24,
+        "frames_passed": 0
+      },
+      "label": "Continuous verification"
+    }
+  },
+  "failure_reasons": [
+    "Near wicket - 3 stumps + 2 bails: near wicket: only 2 of 3 stumps verified",
+    "Middle stump alignment: the middle stump cannot be identified: 3 stumps must be visible at both ends",
+    "Continuous verification: conditions held for only 0.0 of 5.0 s (middle stump alignment not valid)"
+  ],
+  "error": null,
+  "verification": {
+    "duration_seconds": 0.0,
+    "required_seconds": 5.0
+  },
+  "diagnostics": {
+    "preview_image": "https://SERVER/api/app/setup-validation/88e4aa4b89cf49ba9cce3dd1a0964fce/preview",
+    "calibration": {
+      "status": "valid",
+      "method": "white creases + wicket bases (pose solved from explicit ground constraints)",
+      "pitch_length_m": 20.12,
+      "reprojection_rms_px": 0.08,
+      "reprojection_limit_px": 5.0,
+      "intrinsics": "estimated_from_ground_plane",
+      "focal_length_px": 2839.8,
+      "drs_line_valid": true,
+      "camera_position": {
+        "height_m": 1.8,
+        "behind_near_wicket_m": 3.86,
+        "lateral_offset_m": 0.1
+      },
+      "warnings": [
+        "20.12 m wicket distance is a FIT constraint here (not an independent check)",
+        "camera intrinsics are ESTIMATED from the scene (f = 2840 px, +/-3.1%, principal point at the centre, no lens distortion). Supply CAMERA_INTRINSICS_PATH for trustworthy 3-D."
+      ],
+      "drs_line": {
+        "near_point": [
+          497.84,
+          1706.81
+        ],
+        "far_point": [
+          556.91,
+          660.58
+        ],
+        "real_distance_m": 20.12,
+        "pixel_length": 1047.9,
+        "angle_deg": -86.77,
+        "midpoint": [
+          527.38,
+          1183.7
+        ],
+        "direction_vector_2d": [
+          0.0564,
+          -0.9984
+        ],
+        "is_valid": true,
+        "is_provisional": false,
+        "confidence": 0.9,
+        "validation_notes": []
+      }
+    }
+  },
+  "setup_validity": null
+}
