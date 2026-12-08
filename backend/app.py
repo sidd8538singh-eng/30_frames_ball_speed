@@ -510,6 +510,13 @@ def list_sample_videos():
 _BAD_PLAYER_ID = "Invalid player ID: use letters, numbers, '-' or '_' only (max 64)."
 
 
+def _add_frame_rate_info(metadata: Dict[str, Any], video_path: str) -> None:
+    try:
+        metadata.update(video_service.get_frame_rate_info(video_path))
+    except Exception as exc:        # the analysis itself reports unreadable videos
+        logger.warning("Frame rate check failed for %s: %s", video_path, exc)
+
+
 @app.post("/api/video/upload")
 def upload_video_file(file: UploadFile = File(...), player_id: Optional[str] = Form(None)):
     """Uploads a cricket video for Input Video Mode analysis."""
@@ -519,6 +526,7 @@ def upload_video_file(file: UploadFile = File(...), player_id: Optional[str] = F
     if pid is None:
         raise HTTPException(status_code=400, detail=_BAD_PLAYER_ID)
     res = video_service.save_uploaded_file_stream(file, pid)
+    _add_frame_rate_info(res["metadata"], res["file_path"])
     return {**res, "player_id": pid}
 
 
@@ -528,6 +536,7 @@ def get_video_metadata_endpoint(video_path: str = Query(...)):
     if not os.path.isfile(video_path):
         raise HTTPException(status_code=404, detail="Video file not found.")
     meta = video_service.get_video_metadata(video_path)
+    _add_frame_rate_info(meta, video_path)
     return meta
 
 

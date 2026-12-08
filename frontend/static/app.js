@@ -114,6 +114,9 @@
     liveFpsText: document.getElementById('liveFpsText'),
 
     // Live Speed Hero Card & History
+    metaQuality: document.getElementById('metaQuality'),
+    metaWindow: document.getElementById('metaWindow'),
+    fpsWarning: document.getElementById('fpsWarning'),
     liveSpeedNumber: document.getElementById('liveSpeedNumber'),
     liveSpeedMph: document.getElementById('liveSpeedMph'),
     liveSpeedStatusBadge: document.getElementById('liveSpeedStatusBadge'),
@@ -482,6 +485,12 @@
 
       if (!upRes.ok) throw new Error(await serverError(upRes, 'Live delivery upload failed'));
       const upData = await upRes.json();
+      // live recordings are not held back by a dialog; the warning is shown on the status badge
+      const warning = upData.metadata && upData.metadata.fps_warning_message;
+      if (warning && el.liveSpeedStatusBadge) {
+        el.liveSpeedStatusBadge.textContent = `CALCULATING (${upData.metadata.video_quality_status})`;
+        el.liveSpeedStatusBadge.title = warning;
+      }
 
       const analyzeRes = await fetch('/api/video/analyze', {
         method: 'POST',
@@ -715,7 +724,8 @@
     // Populate basic metadata
     if (el.metaFilename) el.metaFilename.textContent = file.name;
     if (el.metaResolution) el.metaResolution.textContent = 'Detecting...';
-    if (el.metaFps) el.metaFps.textContent = '60 FPS (approx)';
+    if (el.metaFps) el.metaFps.textContent = 'Detecting...';
+    showFrameRateInfo(null);
     if (el.metaDuration) el.metaDuration.textContent = `${(file.size / (1024 * 1024)).toFixed(1)} MB`;
 
     el.mainVideoPlayer.onloadedmetadata = () => {
@@ -754,6 +764,7 @@
       }
 
       // Automatically launch speed detection on the server
+      if (!confirmFrameRate(uploadData.metadata)) return;
       await triggerSpeedAnalysis(serverPath);
 
     } catch (err) {
@@ -779,16 +790,15 @@
     el.mainVideoPlayer.src = streamUrl;
     el.mainVideoPlayer.load();
 
-    if (metadata) {
-      applyMetadataToUI(metadata);
-    } else {
-      fetchVideoMetadata(videoPath);
-    }
+    showFrameRateInfo(null);
+    if (metadata) applyMetadataToUI(metadata);
 
     // Reset speed readouts to calculating
     resetSpeedDisplayToCalculating();
 
-    // Launch speed analysis immediately
+    // The frame-rate check comes first, then the analysis
+    await fetchVideoMetadata(videoPath);
+    if (state.currentVideoPath !== videoPath || !confirmFrameRate(state.currentVideoMeta)) return;
     await triggerSpeedAnalysis(videoPath);
   }
 
@@ -805,10 +815,31 @@
     }
   }
 
+  function showFrameRateInfo(meta) {
+    const known = meta && meta.video_quality_status;
+    if (el.metaQuality) el.metaQuality.textContent = known ? meta.video_quality_status : '--';
+    if (el.metaWindow) el.metaWindow.textContent = known && meta.tracking_window_frames ? `${meta.tracking_window_frames} Frames` : '--';
+    if (el.fpsWarning) {
+      el.fpsWarning.textContent = (known && meta.fps_warning_message) || '';
+      el.fpsWarning.style.display = el.fpsWarning.textContent ? 'block' : 'none';
+    }
+  }
+
+  // Low frame rate: the user decides whether to continue
+  function confirmFrameRate(meta) {
+    if (!meta || !meta.fps_warning) return true;
+    if (window.confirm(`${meta.fps_warning_message}\n\nContinue with speed measurement?`)) return true;
+    showProgressCard(false);
+    resetSpeedDisplayToError('Analysis cancelled: low frame rate video');
+    return false;
+  }
+
   function applyMetadataToUI(meta) {
+    if (meta.video_quality_status) showFrameRateInfo(meta);
     if (el.metaFilename) el.metaFilename.textContent = meta.file_name || state.currentVideoName;
     if (el.metaResolution) el.metaResolution.textContent = `${meta.width} x ${meta.height}`;
-    if (el.metaFps) el.metaFps.textContent = `${meta.fps ? meta.fps.toFixed(2) : 60} FPS`;
+    const fps = meta.source_fps || meta.fps;
+    if (el.metaFps) el.metaFps.textContent = fps ? `${fps.toFixed(2)} FPS` : '--';
     if (el.metaDuration) el.metaDuration.textContent = `${meta.duration_seconds ? meta.duration_seconds.toFixed(2) : 0}s (${meta.total_frames || 0} frames)`;
   }
 

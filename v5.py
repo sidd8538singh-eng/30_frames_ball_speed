@@ -200,8 +200,13 @@ DETECT_SCALES = (1.0, 0.6, 0.35)
 MAX_IMGSZ = 2048
 CANDIDATES_PER_FRAME = 6
 
-BALL_TRACKING_WINDOW_FRAMES = 31    # consecutive video frames F0..F30; F0 = first frame of the first validated
-#                                     ball track. No ball detection / tracking happens after F30.
+# Ball tracking window by ORIGINAL video fps: (nominal fps, tolerance, consecutive frames F0..Fn-1).
+# F0 = first frame of the first validated ball track; no ball detection / tracking happens after the window.
+FPS_TRACKING_WINDOWS = ((30.0, 2.0, 31), (60.0, 3.0, 31), (120.0, 5.0, 60), (240.0, 10.0, 90))
+LOW_QUALITY_FPS = 30.0
+RECOMMENDED_FPS = 120
+LOW_FPS_WARNING = ("LOW VIDEO QUALITY: This video is recorded at 30 FPS. A higher frame rate is recommended "
+                   "for reliable cricket ball speed measurement. Speed accuracy may be affected.")
 STUMP_VALIDATION_FRAMES = 20        # both wickets must be validated within these first video frames
 STUMPS_FAILED_MSG = "Stumps failed"
 
@@ -422,6 +427,35 @@ def resolve_timing(fps: float, n_frames: int, ffprobe_ts=None, opencv_ts=None
     warnings.append("no usable timestamps: assuming constant frame rate. For slow-motion / iPhone clips "
                     "set FPS_OVERRIDE if the real capture rate differs.")
     return fps, np.arange(n_frames) / fps, "assumed", warnings
+
+
+def get_tracking_window(source_fps: float) -> Optional[int]:
+    """Window length for a source frame rate, or None when the rate is not supported. An unsupported rate
+    is never rounded to another category."""
+    for nominal, tolerance, frames in FPS_TRACKING_WINDOWS:
+        if source_fps and abs(source_fps - nominal) <= tolerance:
+            return frames
+    return None
+
+
+def video_quality(source_fps: float) -> Dict[str, Any]:
+    frames = get_tracking_window(source_fps)
+    low = frames is not None and abs(source_fps - LOW_QUALITY_FPS) <= FPS_TRACKING_WINDOWS[0][1]
+    warning = LOW_FPS_WARNING if low else None
+    if frames is None:
+        supported = ", ".join(f"{nominal:.0f}" for nominal, _, _ in FPS_TRACKING_WINDOWS)
+        warning = f"UNSUPPORTED FRAME RATE: {source_fps:.2f} FPS. Supported: {supported} FPS. Speed is not measured."
+    return dict(source_fps=round(float(source_fps), 3), tracking_window_frames=frames,
+                video_quality_status="UNSUPPORTED_FPS" if frames is None else "LOW_QUALITY" if low else "ACCEPTABLE",
+                fps_warning=low, fps_warning_message=warning, recommended_fps=RECOMMENDED_FPS)
+
+
+def source_timing(path: str, fps: float) -> Tuple[float, np.ndarray, str, List[str]]:
+    """resolve_timing for a whole video file (decoding only). The one definition of its original fps."""
+    cv_ts = scan_timestamps(path)
+    if len(cv_ts) < 2:
+        raise RuntimeError("video has fewer than 2 decodable frames")
+    return resolve_timing(fps, len(cv_ts), get_timestamps(path, len(cv_ts)), cv_ts)
 
 
 def read_frames(path: str, indices: Sequence[int]):
@@ -2396,10 +2430,10 @@ def scan_timestamps(path: str) -> np.ndarray:
     return np.asarray(stamps)
 
 
-def run_detection(path: str, ball_model, roi_px, times: np.ndarray, scale: float
+def run_detection(path: str, ball_model, roi_px, times: np.ndarray, scale: float, size: int
                   ) -> Tuple[Candidates, TrackingWindow]:
     """Ball detection, closed by the tracking window. Every frame is searched until the first validated
-    ball track appears; detection then runs up to F30 and stops. Frames inside the window count whether
+    ball track appears; detection then runs to the last of the window's `size` frames and stops. Frames inside the window count whether
     or not the ball is found in them."""
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
@@ -2409,7 +2443,7 @@ def run_detection(path: str, ball_model, roi_px, times: np.ndarray, scale: float
     start: Optional[int] = None
     last = -1
     for idx in range(len(times)):
-        if start is not None and idx >= start + BALL_TRACKING_WINDOW_FRAMES:
+        if start is not None and idx >= start + size:
             break
         ok, frame = cap.read()
         if not ok:
@@ -2419,15 +2453,15 @@ def run_detection(path: str, ball_model, roi_px, times: np.ndarray, scale: float
         if lst:
             cands[idx] = lst
         if start is None:
-            start = tracking_start(builder.step(idx, lst), cands, times, idx, scale)
+            start = tracking_start(builder.step(idx, lst), cands, times, idx, scale, size)
             if start is not None:
                 print(f"  ball track validated at frame {idx}: tracking window starts at frame {start}")
         if (idx + 1) % 50 == 0:
             print(f"  processed {idx + 1} frames")
     cap.release()
     if start is None:
-        return cands, TrackingWindow()
-    return cands, TrackingWindow(start, min(start + BALL_TRACKING_WINDOW_FRAMES - 1, last))
+        return cands, TrackingWindow(size=size)
+    return cands, TrackingWindow(start, min(start + size - 1, last), size)
 
 
 def calibrate_ball_size(samples: Sequence[Tuple[str, float]], ball_model, intrinsics_path: str,
@@ -2971,12 +3005,13 @@ def select_ball_track(cands: Candidates, times: np.ndarray, scale: float) -> Opt
 
 
 # ============================================================================
-# TRACKING WINDOW  (F0 .. F30)
+# TRACKING WINDOW  (length depends on the source fps)
 # ============================================================================
 @dataclass
 class TrackingWindow:
     start: Optional[int] = None     # F0; None: no validated ball track was ever obtained
-    end: Optional[int] = None       # last frame processed inside the window (F30 unless the video ended)
+    end: Optional[int] = None       # last frame processed inside the window (earlier if the video ended)
+    size: int = 0                   # frames selected from the source fps; 0: unsupported fps
 
     @property
     def n_frames(self) -> int:
@@ -2984,25 +3019,25 @@ class TrackingWindow:
 
     @property
     def complete(self) -> bool:
-        return self.n_frames == BALL_TRACKING_WINDOW_FRAMES
+        return self.size > 0 and self.n_frames == self.size
 
     def __contains__(self, frame: int) -> bool:
         return self.start is not None and self.start <= frame <= self.end
 
     def to_dict(self, valid_frames: int) -> Dict[str, Any]:
         return dict(first_ball_tracking_frame=self.start, tracking_window_start_frame=self.start,
-                    tracking_window_end_frame=self.end, tracking_window_frames=self.n_frames,
+                    tracking_window_end_frame=self.end, tracking_window_frames=self.size or None,
                     tracking_window_complete=self.complete, valid_tracking_frames=valid_frames,
                     total_tracking_frames=self.n_frames)
 
 
 def tracking_start(updated: List[Track], cands: Candidates, times: np.ndarray, frame: int,
-                   scale: float) -> Optional[int]:
+                   scale: float, size: int) -> Optional[int]:
     """F0, once a ball track passes the same validation as the final selection (static removal,
     >= MIN_TRACK_POINTS points, >= MIN_TRACK_TRAVEL_PX travel, outlier cleaning). A single detection
-    never qualifies. Only the last BALL_TRACKING_WINDOW_FRAMES frames are considered, so the window
+    never qualifies. Only the last `size` frames are considered, so the window
     that opens here still contains the current frame."""
-    oldest = frame - BALL_TRACKING_WINDOW_FRAMES + 1
+    oldest = frame - size + 1
     starts, moving = [], None
     for tr in updated:
         recent = [p for p in tr if p[0] >= oldest]
@@ -5201,7 +5236,10 @@ def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
     selection = select_ball_track(tracked, times, scale) if tracked else None
     if window is not None and window.start is not None and not window.complete:
         warnings.append(f"video ended before the tracking window closed: {window.n_frames} of "
-                        f"{BALL_TRACKING_WINDOW_FRAMES} frames processed")
+                        f"{window.size} frames processed")
+    quality = video_quality(meta.fps) if window is not None else None
+    if quality and quality["fps_warning_message"]:
+        warnings.append(quality["fps_warning_message"])
     release, bounce, bounce_xyz = None, None, None
     recon: Optional[Dict[str, Any]] = None
     gc: Optional[Dict[str, Any]] = None
@@ -5213,6 +5251,8 @@ def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
     if stump_check is not None and not stump_check.ok:
         speed = SpeedResult(False, f"{STUMPS_FAILED_MSG}: both wickets not validated in the first "
                                    f"{STUMP_VALIDATION_FRAMES} frames ({stump_check.reason})")
+    elif window is not None and not window.size:
+        speed = SpeedResult(False, f"unsupported video frame rate: {meta.fps:.2f} FPS")
     elif window is not None and window.start is None:
         speed = SpeedResult(False, "no ball flight found: no validated ball track, so the tracking window "
                                    "never opened")
@@ -5262,6 +5302,8 @@ def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
     report["observation_ledger"], report["track_losses"] = ledger, track_losses(rec2d)
     if window is not None:
         report["tracking_window"] = window.to_dict(sum(r.measured for r in rec2d))
+        report.update(quality)
+        report["tracking_window_frames"] = window.size or None
     if stump_check is not None:
         report["stump_validation"] = dict(passed=stump_check.ok, frames_checked=stump_check.frames_sampled,
                                           frames_with_both_wickets=stump_check.frames_used,
@@ -5325,26 +5367,24 @@ def process_video(video_path: str, ball_model, bowler_model, stump_model, pitch_
     roi = compute_search_roi(width, height, cal)
     print(f"Search ROI (px): {roi}  ({roi[2] - roi[0]}x{roi[3] - roi[1]})")
 
-    cv_ts = scan_timestamps(video_path)
-    n_frames = len(cv_ts)
-    if n_frames < 2:
-        raise RuntimeError("video has fewer than 2 decodable frames")
-    fps_used, times, source, warnings = resolve_timing(fps, n_frames, get_timestamps(video_path, n_frames), cv_ts)
+    fps_used, times, source, warnings = source_timing(video_path, fps)
+    n_frames = len(times)
+    size = get_tracking_window(fps_used)
     for w in warnings:
         print("  note:", w)
     meta = VideoMeta(video_path, width, height, fps, fps_used, n_frames, times, source)
     SCALE_HITS.clear()
-    if stump_check.ok:
-        print("Detecting ...")
-        raw, window = run_detection(video_path, ball_model, roi, times, resolution_scale(width, height))
+    if stump_check.ok and size:
+        print(f"Detecting ... (tracking window {size} frames)")
+        raw, window = run_detection(video_path, ball_model, roi, times, resolution_scale(width, height), size)
     else:
-        print(f"{STUMPS_FAILED_MSG}: ball detection skipped")
-        raw, window = {}, TrackingWindow()
+        print(("unsupported frame rate" if stump_check.ok else STUMPS_FAILED_MSG) + ": ball detection skipped")
+        raw, window = {}, TrackingWindow(size=size or 0)
     n_raw = sum(len(v) for v in raw.values())
     print(f"{n_frames} frames @ {fps_used:.2f} fps | {n_raw} raw ball detections in {len(raw)} frames | "
           f"timing: {source}")
     print("  raw hits per crop scale:", dict(sorted(SCALE_HITS.items())))
-    if stump_check.ok and n_raw < 10:
+    if stump_check.ok and size and n_raw < 10:
         print("  Very few ball detections. Try: lower DETECT_CONF, add scales to DETECT_SCALES, "
               "or check the ROI in ball_track_debug.png")
 

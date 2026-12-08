@@ -9,7 +9,7 @@ Bridges the standalone V5 cricket ball-speed engine (v5.py) with:
   - Comprehensive JSON and Excel reporting
 
 v5.py is imported and invoked directly. It owns the first-frames wicket validation and the
-F0..F30 ball tracking window; this module only reports them.
+fps-dependent ball tracking window; this module only reports them.
 """
 
 from __future__ import annotations
@@ -396,6 +396,13 @@ def validate_input_video(video_path: str) -> Dict[str, Any]:
 
 STUMPS_NOT_DETECTED_MSG = "Stumps not detected"
 
+# flat copies of the window / frame-rate metadata at the top level of the JSON report
+TRACKING_FIELDS = (
+    "source_fps", "tracking_window_frames", "first_ball_tracking_frame", "tracking_window_start_frame",
+    "tracking_window_end_frame", "tracking_window_complete", "total_tracking_frames",
+    "valid_tracking_frames", "video_quality_status", "fps_warning", "fps_warning_message", "recommended_fps",
+)
+
 
 def stumps_failed(v5_report: Dict[str, Any]) -> bool:
     """True when both wickets were not validated within the first video frames."""
@@ -613,6 +620,9 @@ def build_application_report(
             }
         },
     }
+    window = v5_report.get("tracking_window") or {}
+    for key in TRACKING_FIELDS:
+        report[key] = v5_report[key] if key in v5_report else window.get(key)
     return v5.to_jsonable(report)
 
 
@@ -825,6 +835,7 @@ def run_v5_pipeline(
         "message": app_report.get("message"),
         "stumps_detected": app_report["stumps_detected"],
         "tracking_window": app_report["tracking_window"],
+        **{key: app_report[key] for key in TRACKING_FIELDS},
         "secondary_note": speed_res.secondary_note,
         "json_report": json_report_path,
         "excel_report": excel_report_path,

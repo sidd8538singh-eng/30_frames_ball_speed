@@ -39,6 +39,7 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from video.metadata import extract_video_metadata, VideoMetadata
+import v5
 import v5_adapter
 
 logger = logging.getLogger("ZootaDRS.VideoService")
@@ -166,6 +167,11 @@ class VideoService:
             "total_frames": total_frames,
             "duration_seconds": round(duration, 2)
         }
+
+    def get_frame_rate_info(self, video_path: str) -> Dict[str, Any]:
+        """Original fps, quality status and tracking window, measured the same way the analysis does."""
+        fps = v5.video_info(video_path)[0]
+        return v5.video_quality(v5.source_timing(video_path, fps)[0])
 
     def get_frame(self, video_path: str, frame_index: int) -> Tuple[bool, Optional[np.ndarray]]:
         """Extracts a specific frame from the video as BGR numpy array."""

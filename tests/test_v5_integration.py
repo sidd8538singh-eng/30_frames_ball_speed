@@ -39,7 +39,7 @@ from backend.app import app, video_service  # noqa: E402
 from cricket_ball_speed.output.final_video import generate_final_video  # noqa: E402
 
 
-EXPECTED_V5_SHA256 = "AE3B6989B936998ABF98A60EFA161E06532ECD6BB1496BB0C65EBAA9E601484C"  # updated: F0..F30 tracking window, first-20-frames stump check
+EXPECTED_V5_SHA256 = "942A81AE3AB201B9A550132F73496E4FF72C3C06B57E211AE8046AE18E376105"  # updated: fps-dependent tracking window
 
 
 def _make_synthetic_delivery_video(

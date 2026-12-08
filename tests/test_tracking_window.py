@@ -1,5 +1,5 @@
 """
-Strict 31-frame ball tracking window (F0..F30).
+Ball tracking window selected from the video's original fps (30/60: 31, 120: 60, 240: 90 frames).
 
 Every scenario runs the real v5.process_video / v5_adapter.run_v5_pipeline path on a synthetic video
 with known geometry. Only the two models are replaced: the stump detector returns the true wicket
@@ -56,9 +56,9 @@ class _Stumps:
         return model.predict()
 
 
-def _delivery(start: int, conf: float = 0.8, drop=()):
+def _delivery(start: int, conf: float = 0.8, drop=(), fps: float = FPS):
     """A bouncing delivery first visible in video frame `start`; `drop` lists missed VIDEO frames."""
-    _, positions, _ = v5.synthetic_delivery(FPS)
+    _, positions, _ = v5.synthetic_delivery(fps)
     return v5.synthetic_candidates(CAMERA, positions, start, center_sigma=0.8, diam_sigma=0.25,
                                    conf=conf, seed=4, drop=tuple(f - start for f in drop))
 
@@ -78,17 +78,17 @@ class TrackingWindowTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def _video(self, n_frames: int) -> str:
-        if n_frames not in self._videos:
-            path = os.path.join(self.tmp, f"delivery_{n_frames}.mp4")
-            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), FPS, (WIDTH, HEIGHT))
+    def _video(self, n_frames: int, fps: float = FPS) -> str:
+        if (n_frames, fps) not in self._videos:
+            path = os.path.join(self.tmp, f"delivery_{n_frames}_{fps:.0f}.mp4")
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (WIDTH, HEIGHT))
             frame = self.background.copy()
             for i in range(n_frames):
                 _stamp(frame, i)
                 writer.write(frame)
             writer.release()
-            self._videos[n_frames] = path
-        return self._videos[n_frames]
+            self._videos[(n_frames, fps)] = path
+        return self._videos[(n_frames, fps)]
 
     def _detector(self, script):
         """Replacement for v5.detect_ball_candidates; `self.searched` collects the frames it saw."""
@@ -100,11 +100,11 @@ class TrackingWindowTests(unittest.TestCase):
             return list(script.get(number, []))
         return patch.object(v5, "detect_ball_candidates", side_effect=detect)
 
-    def _run(self, script, n_frames: int = 170, stumps=None):
+    def _run(self, script, n_frames: int = 170, stumps=None, fps: float = FPS):
         out = tempfile.mkdtemp(dir=self.tmp)
         with self._detector(script):
             return v5.to_jsonable(v5.process_video(
-                self._video(n_frames), object(), None, stumps or _Stumps(), None, out, self.intrinsics))
+                self._video(n_frames, fps), object(), None, stumps or _Stumps(), None, out, self.intrinsics))
 
     def _pipeline(self, script, stumps, n_frames: int = 170):
         out = tempfile.mkdtemp(dir=self.tmp)
@@ -146,6 +146,66 @@ class TrackingWindowTests(unittest.TestCase):
         self.assertAlmostEqual(report["speed"]["speed_kmh"], 115.0, delta=8.0)
         self.assertEqual(report["video"]["frame_count"], 170)               # whole video still reported
         self.assertGreaterEqual(report["video"]["rendered"]["frame_count"], 170)
+
+    # frame rates --------------------------------------------------------
+    def test_window_selection_per_fps(self):
+        for fps, frames in ((29.97, 31), (30, 31), (59.94, 31), (60, 31), (119.88, 60), (120, 60), (240, 90)):
+            self.assertEqual(v5.get_tracking_window(fps), frames, fps)
+        for fps in (0, -1, 24, 25, 50, 90, 100, 200, 480, 1000):
+            self.assertIsNone(v5.get_tracking_window(fps), fps)
+
+    def _check_fps(self, fps, frames, quality):
+        script = _delivery(100, fps=fps)
+        for f in range(max(script) + 1, 330):               # the ball stays detectable afterwards
+            script[f] = list(script[max(script)])
+        filter_times = []
+        original = v5.KalmanFilter2D.predict
+
+        def predict(self_, t):
+            filter_times.append(t)
+            return original(self_, t)
+        with patch.object(v5.KalmanFilter2D, "predict", predict):
+            report = self._run(script, n_frames=330, fps=fps)
+        window = report["tracking_window"]
+        start, end = window["tracking_window_start_frame"], window["tracking_window_end_frame"]
+        self.assertTrue(100 <= start <= 112, start)
+        self.assertEqual(end, start + frames - 1)
+        self.assertEqual((window["total_tracking_frames"], window["tracking_window_complete"]), (frames, True))
+        self.assertEqual(report["tracking_window_frames"], frames)
+        self.assertAlmostEqual(report["source_fps"], fps, delta=0.5)
+        self.assertEqual(report["video_quality_status"], quality)
+        self.assertEqual(report["fps_warning"], quality == "LOW_QUALITY")
+        self.assertEqual(v5.LOW_FPS_WARNING in report["warnings"], quality == "LOW_QUALITY")
+        self.assertEqual(self.searched, list(range(end + 1)))
+        self.assertLessEqual(max(filter_times), report["video"]["timestamps_s"][end] + 1e-9)
+        self.assertNothingTrackedOutside(report, start, end)
+
+    def test_30_fps(self):
+        self._check_fps(30.0, 31, "LOW_QUALITY")
+
+    def test_60_fps(self):
+        self._check_fps(60.0, 31, "ACCEPTABLE")
+
+    def test_120_fps(self):
+        self._check_fps(120.0, 60, "ACCEPTABLE")
+
+    def test_240_fps(self):
+        self._check_fps(240.0, 90, "ACCEPTABLE")
+
+    def test_unsupported_fps_is_not_measured(self):
+        res = self._run(_delivery(100), fps=50.0)
+        self.assertEqual(self.searched, [])
+        self.assertEqual(res["video_quality_status"], "UNSUPPORTED_FPS")
+        self.assertIsNone(res["tracking_window_frames"])
+        self.assertNotMeasured(res)
+
+    def test_json_report_has_flat_fields(self):
+        res, report, _ = self._pipeline(_delivery(100), _Stumps())
+        for key in v5_adapter.TRACKING_FIELDS:
+            self.assertIn(key, report)
+            self.assertEqual(report[key], res[key])
+        self.assertEqual((report["source_fps"], report["tracking_window_frames"],
+                          report["first_ball_tracking_frame"]), (60.0, 31, 100))
 
     # 2 ------------------------------------------------------------------
     def test_2_missed_frames_count_and_do_not_extend_the_window(self):
@@ -201,7 +261,7 @@ class TrackingWindowTests(unittest.TestCase):
         report = self._run(_delivery(100), n_frames=122)
         window = report["tracking_window"]
         self.assertEqual((window["tracking_window_start_frame"], window["tracking_window_end_frame"]), (100, 121))
-        self.assertEqual((window["tracking_window_frames"], window["total_tracking_frames"]), (22, 22))
+        self.assertEqual((window["tracking_window_frames"], window["total_tracking_frames"]), (31, 22))
         self.assertFalse(window["tracking_window_complete"])
         self.assertEqual(self.searched, list(range(122)))
         self.assertTrue(any("video ended before the tracking window closed" in w for w in report["warnings"]))

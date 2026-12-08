@@ -780,9 +780,12 @@ def run_validation(video_path: str, stump_model: Any, *, pitch_model: Any = None
         stage(5, "Decoding the setup test video")
         video = _decode(video_path, cfg, deadline)
         width, height = video["width"], video["height"]
+        quality = v5.video_quality(video["fps"])          # same 30 FPS rule as the upload screen
         out["test_video"] = {"fps": round(video["fps"], 2), "declared_fps": round(video["declared_fps"], 2),
                              "resolution": f"{width}x{height}", "duration_seconds": round(video["duration"], 2),
-                             "frames": video["frames"], "timing_source": video["timing_source"]}
+                             "frames": video["frames"], "timing_source": video["timing_source"],
+                             "fps_warning": quality["fps_warning"],
+                             "fps_warning_message": quality["fps_warning_message"]}
         frames = [s["frame"] for s in video["samples"]]
 
         stage(30, "Detecting both wickets")

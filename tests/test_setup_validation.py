@@ -78,6 +78,7 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(result["checks"]["continuous_verification"]["details"]["duration_seconds"], 5.0)
         self.assertEqual(result["calibration"]["status"], "valid")
         self.assertAlmostEqual(result["test_video"]["fps"], 60.0, delta=0.2)
+        self.assertFalse(result["test_video"]["fps_warning"])
         self.assertGreater(cv2.imread(preview).shape[0], 800)
 
     def test_02_near_wicket_missing(self):
@@ -163,6 +164,8 @@ class Scenarios(unittest.TestCase):
     def test_13_insufficient_fps(self):
         result = validate(make_video("slow", fps=30.0))
         self.assertFails(result, "video_quality", "frame rate 30.0 FPS")
+        self.assertTrue(result["test_video"]["fps_warning"])          # drives the popup on the setup screen
+        self.assertEqual(result["test_video"]["fps_warning_message"], synth.v5.LOW_FPS_WARNING)
 
     def test_14_calibration_failure(self):
         result = validate(make_video("no_lines", render={"creases": ()}))
