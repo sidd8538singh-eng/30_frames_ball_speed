@@ -8,15 +8,17 @@ import numpy as np
 import cv2
 import json
 import os
+import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from fastapi.testclient import TestClient
-from backend.app import app
+from backend.app import app, video_service
 
 
 class TestAPI(unittest.TestCase):
@@ -170,7 +172,12 @@ class TestAPI(unittest.TestCase):
 
     def test_video_upload_endpoint(self):
         """Tests uploading video file via multipart stream."""
-        with open(self.test_video_path, "rb") as f:
+        # Temporary folders, so a test run does not add a ball<N> video to the real storage/
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(self.test_video_path, "rb") as f, \
+                patch.object(video_service, "upload_dir", os.path.join(tmp, "input")), \
+                patch.object(video_service, "output_dir", os.path.join(tmp, "output")):
             files = {"file": ("uploaded_test.mp4", f.read(), "video/mp4")}
             res = self.client.post("/api/video/upload", files=files)
             self.assertEqual(res.status_code, 200)

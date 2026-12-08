@@ -2,13 +2,13 @@
 End-to-End Integration Tests for V5 Cricket Ball-Speed Engine Replacement.
 
 Verifies:
-  A. V5 code integrity (unchanged SHA-256 hash, standalone single file).
+  A. V5 code integrity (pinned SHA-256 hash, standalone single file).
   B. Backend startup, health, status, and model loading.
   C. Upload, player_id isolation, V5 execution, debug artifact saving, JSON report, and real URLs.
-  D. All three speed-selection scenarios:
+  D. All speed-selection scenarios:
        1. Primary V5 speed valid -> speed_method="main_v5"
-       2. Primary V5 invalid, valid longitudinal frame speeds -> speed_method="along_pitch_average"
-       3. Neither valid -> speed_kmh=None, status="invalid", NOT_MEASURED (no old fallback/fabrication)
+       2. Primary V5 invalid, valid longitudinal frame speeds -> still NOT_MEASURED (no fallback)
+       3. Nothing valid -> speed_kmh=None, status="invalid", NOT_MEASURED (no old fallback/fabrication)
   E. Annotated video rendering preservation (resolution, FPS, timing, badge consistency with JSON).
   F. Error handling (missing video, corrupted video, unsupported format, missing models).
 """
@@ -39,7 +39,7 @@ from backend.app import app, video_service  # noqa: E402
 from cricket_ball_speed.output.final_video import generate_final_video  # noqa: E402
 
 
-EXPECTED_V5_SHA256 = "5D3B6F0768A20B53B8BCA36D541FE76B72475B8B728799976E24C380CE9498CB"  # cricket_speed_fixed (9)  # updated: delivery-aware select_ball_track
+EXPECTED_V5_SHA256 = "AE3B6989B936998ABF98A60EFA161E06532ECD6BB1496BB0C65EBAA9E601484C"  # updated: F0..F30 tracking window, first-20-frames stump check
 
 
 def _make_synthetic_delivery_video(
@@ -113,71 +113,23 @@ class TestV5Integration(unittest.TestCase):
         self.assertIsNone(res.along_pitch_average_kmh)
         self.assertEqual(res.sample_count, 0)
 
-    def test_d_scenario_2_along_pitch_average_filtering_and_segmentation(self):
-        # Construct report with primary speed invalid, and rich frame_speeds / kalman_3d / bounce / release
+    def test_d_scenario_2_primary_invalid_never_falls_back_to_along_pitch_average(self):
+        # Primary speed invalid although plenty of measured longitudinal frame speeds exist
         rep = json.loads(json.dumps(self.demo_report))
         rep["status"] = "invalid"
         rep["rejection_reason"] = "measurement_uncertainty: random 1-sigma 18.2 km/h"
         rep["speed"]["speed_kmh"] = None
         rep["speed"]["status"] = "invalid"
-        rep["speed"]["reason"] = rep["rejection_reason"]
-        rep["release"] = {"frame": 8, "time_s": 8 / 60.0}
-        rep["bounce"] = {"status": "detected", "frame": 16, "t": 16 / 60.0}
-        rep["frame_speeds"] = [
-            # Excluded: before release
-            {"frame": 7, "time_s": 7 / 60.0, "status": "measured", "longitudinal_kmh": 140.0, "raw_step_kmh": 150.0},
-            # Valid segment 0 (120.0, 122.0, 124.0) -> avg 122.0
-            {"frame": 8, "time_s": 8 / 60.0, "status": "measured", "longitudinal_kmh": 120.0, "raw_step_kmh": 199.0},
-            # Excluded: predicted-only
-            {"frame": 9, "time_s": 9 / 60.0, "status": "predicted", "longitudinal_kmh": 170.0, "raw_step_kmh": None},
-            # Excluded: rejected
-            {"frame": 10, "time_s": 10 / 60.0, "status": "rejected", "longitudinal_kmh": 165.0, "raw_step_kmh": 180.0},
-            # Excluded: invalid longitudinal_kmh (None, NaN, out of range)
-            {"frame": 11, "time_s": 11 / 60.0, "status": "measured", "longitudinal_kmh": None, "raw_step_kmh": 135.0},
-            {"frame": 12, "time_s": 12 / 60.0, "status": "measured", "longitudinal_kmh": 5.0, "raw_step_kmh": 135.0},
-            # Valid segment 0
-            {"frame": 13, "time_s": 13 / 60.0, "status": "measured", "longitudinal_kmh": 122.0, "raw_step_kmh": 180.0},
-            {"frame": 14, "time_s": 14 / 60.0, "status": "measured", "longitudinal_kmh": 124.0, "raw_step_kmh": 180.0},
-            # Excluded: at or after bounce (bounce t=16/60, guard=0.01 -> cutoff=0.2566s, 15/60=0.25 < 0.2566, 16/60=0.2667 >= 0.2566)
-            {"frame": 16, "time_s": 16 / 60.0, "status": "measured", "longitudinal_kmh": 85.0, "raw_step_kmh": 85.0},
-        ]
-        rep["kalman_3d"] = [
-            {"frame": 8, "status": "measured", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -33.3]},
-            {"frame": 9, "status": "predicted", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -47.2]},
-            {"frame": 10, "status": "rejected", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -45.8]},
-            {"frame": 11, "status": "measured", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -33.0]},
-            {"frame": 12, "status": "measured", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -33.0]},
-            {"frame": 13, "status": "measured", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -33.9]},
-            {"frame": 14, "status": "measured", "track_segment": 0, "smoothed_velocity_ms": [0, 0, -34.4]},
-            # Disconnected segment 1 (must NOT be combined with segment 0!)
-            {"frame": 15, "status": "measured", "track_segment": 1, "smoothed_velocity_ms": [0, 0, -25.0]},
-        ]
-        rep["frame_speeds"].append(
-            {"frame": 15, "time_s": 15 / 60.0, "status": "measured", "longitudinal_kmh": 90.0, "raw_step_kmh": 90.0}
-        )
-        rep["reconstruction_3d"] = [
-            {"frame": f, "valid": True} for f in (7, 8, 11, 12, 13, 14, 15, 16)
-        ] + [{"frame": 10, "valid": False}]
-        rep["kalman_2d"] = [
-            {"frame": 7, "segment": "before_release"},
-            {"frame": 8, "segment": "pre_bounce"},
-            {"frame": 13, "segment": "pre_bounce"},
-            {"frame": 14, "segment": "pre_bounce"},
-            {"frame": 15, "segment": "pre_bounce"},
-            {"frame": 16, "segment": "at_or_after_bounce"},
-        ]
+        self.assertTrue(any(r.get("longitudinal_kmh") for r in rep["frame_speeds"]))
 
         res = speed_result_handler.resolve_speed_result(rep)
-        self.assertTrue(res.is_valid)
-        self.assertEqual(res.status, "valid")
-        self.assertEqual(res.app_status, "ESTIMATED")
-        self.assertEqual(res.speed_method, "along_pitch_average")
-        self.assertEqual(res.sample_count, 3)
-        self.assertEqual(res.secondary_frames, [8, 13, 14])
-        self.assertEqual(res.secondary_segment, 0)
-        self.assertAlmostEqual(res.along_pitch_average_kmh, (120.0 + 122.0 + 124.0) / 3.0, places=6)
-        self.assertAlmostEqual(res.speed_kmh, 122.0, places=6)
-        self.assertIsNone(res.main_v5_speed_kmh)
+        self.assertFalse(res.is_valid)
+        self.assertEqual(res.app_status, "NOT_MEASURED")
+        self.assertEqual(res.speed_method, "unavailable")
+        self.assertIsNone(res.speed_kmh)
+        self.assertIsNone(res.along_pitch_average_kmh)
+        self.assertEqual(res.sample_count, 0)
+        self.assertEqual(res.rejection_reason, rep["rejection_reason"])
 
     def test_d_scenario_3_neither_method_valid_returns_null_and_invalid(self):
         rep = {
@@ -419,9 +371,9 @@ class TestV5Integration(unittest.TestCase):
         res2 = v5_adapter.run_v5_pipeline(
             video_path=self.video_path, output_dir=out2, generate_videos=True, generate_excel=False, v5_report_override=rep2
         )
-        self.assertEqual(res2["status"], "ESTIMATED")
-        self.assertEqual(res2["speed_method"], "along_pitch_average")
-        self.assertAlmostEqual(res2["release_speed_kmh"], 130.0, places=5)
+        self.assertEqual(res2["status"], "NOT_MEASURED")
+        self.assertEqual(res2["speed_method"], "unavailable")
+        self.assertIsNone(res2["release_speed_kmh"])
         self.assertTrue(os.path.isfile(res2["final_video"]))
 
         # Scenario 3 through full pipeline

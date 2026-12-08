@@ -1,14 +1,15 @@
 """
 V5 Integration Adapter.
 
-Bridges the unmodified standalone V5 cricket ball-speed engine (v5.py) with:
+Bridges the standalone V5 cricket ball-speed engine (v5.py) with:
   - Backend APIs (backend/app_api.py, backend/video_service.py, backend/app.py)
   - CLI entrypoint (main.py / cricket_ball_speed/main.py)
   - Preserved annotated video renderer (cricket_ball_speed/output/final_video.py)
-  - Secondary speed handler (speed_result_handler.py)
+  - Final speed selection (speed_result_handler.py)
   - Comprehensive JSON and Excel reporting
 
-v5.py is imported and invoked directly without modifying any of its code.
+v5.py is imported and invoked directly. It owns the first-frames wicket validation and the
+F0..F30 ball tracking window; this module only reports them.
 """
 
 from __future__ import annotations
@@ -396,6 +397,11 @@ def validate_input_video(video_path: str) -> Dict[str, Any]:
 STUMPS_NOT_DETECTED_MSG = "Stumps not detected"
 
 
+def stumps_failed(v5_report: Dict[str, Any]) -> bool:
+    """True when both wickets were not validated within the first video frames."""
+    return (v5_report.get("stump_validation") or {}).get("passed") is False
+
+
 def stumps_not_detected(v5_report: Dict[str, Any]) -> bool:
     """True when V5's calibration found no wickets."""
     cal = v5_report.get("calibration") or {}
@@ -589,6 +595,8 @@ def build_application_report(
             "track_summary": v5_report.get("track"),
             "track_losses": v5_track_losses,
         },
+        "tracking_window": v5_report.get("tracking_window"),
+        "stump_validation": v5_report.get("stump_validation"),
         "warnings": v5_warnings,
         "outputs": outputs,
         "debug_artifacts_local": {k: v for k, v in debug_artifacts.items() if v},
@@ -639,8 +647,8 @@ def run_v5_pipeline(
     Execute the complete V5-backed delivery analysis pipeline:
       1. Validate input video.
       2. Load models (or use injected overrides).
-      3. Run unmodified v5.process_video into `<output_dir>/debug`.
-      4. Select authoritative speed via speed_result_handler (main_v5 or along_pitch_average or invalid).
+      3. Run v5.process_video into `<output_dir>/debug`.
+      4. Select authoritative speed via speed_result_handler (main_v5 or invalid).
       5. Render annotated video using preserved FinalVideoRenderer (generate_final_video).
       6. Write Excel summary (if enabled) and complete JSON report with accessible URLs.
     """
@@ -697,7 +705,11 @@ def run_v5_pipeline(
             raw_v5_report = v5_report_override
 
         v5_report = v5.to_jsonable(raw_v5_report)
-        stumps_missing = stumps_not_detected(v5_report)
+        stumps_message: Optional[str] = None
+        if stumps_failed(v5_report):
+            stumps_message = v5.STUMPS_FAILED_MSG
+        elif stumps_not_detected(v5_report):
+            stumps_message = STUMPS_NOT_DETECTED_MSG
         debug_artifacts = _collect_v5_artifacts(debug_dir)
 
         _progress(75.0, "Validating V5 speed result")
@@ -723,7 +735,7 @@ def run_v5_pipeline(
                 fps=fps_used,
                 release_frame_index=int(release_frame) if release_frame is not None else None,
                 show_delay_after_release_sec=1.0,
-                message_override=STUMPS_NOT_DETECTED_MSG if stumps_missing else None,
+                message_override=stumps_message,
             )
             if video_postprocessor is not None:
                 final_video_path = video_postprocessor(final_video_path)
@@ -775,11 +787,11 @@ def run_v5_pipeline(
         job_id=job_id,
         url_builder=url_builder,
     )
-    if stumps_missing:
-        app_report["message"] = STUMPS_NOT_DETECTED_MSG
+    if stumps_message:
+        app_report["message"] = stumps_message
         app_report["stumps_detected"] = False
-        app_report["speed"]["rejection_reason"] = STUMPS_NOT_DETECTED_MSG
-        app_report["speed"]["primary_rejection_reason"] = STUMPS_NOT_DETECTED_MSG
+        app_report["speed"]["rejection_reason"] = stumps_message
+        app_report["speed"]["primary_rejection_reason"] = stumps_message
     else:
         app_report["stumps_detected"] = True
     write_application_report(app_report, json_report_path)
@@ -812,6 +824,7 @@ def run_v5_pipeline(
         "primary_rejection_reason": app_report["speed"]["primary_rejection_reason"],
         "message": app_report.get("message"),
         "stumps_detected": app_report["stumps_detected"],
+        "tracking_window": app_report["tracking_window"],
         "secondary_note": speed_res.secondary_note,
         "json_report": json_report_path,
         "excel_report": excel_report_path,

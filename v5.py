@@ -200,6 +200,11 @@ DETECT_SCALES = (1.0, 0.6, 0.35)
 MAX_IMGSZ = 2048
 CANDIDATES_PER_FRAME = 6
 
+BALL_TRACKING_WINDOW_FRAMES = 31    # consecutive video frames F0..F30; F0 = first frame of the first validated
+#                                     ball track. No ball detection / tracking happens after F30.
+STUMP_VALIDATION_FRAMES = 20        # both wickets must be validated within these first video frames
+STUMPS_FAILED_MSG = "Stumps failed"
+
 BOWLER_CONF = 0.30
 BOWLER_IMGSZ = 960
 BOWLER_CLASS_KEYWORD = None
@@ -2379,27 +2384,50 @@ def fuse_detections(found: List[Tuple[Candidate, float]], top_k: int) -> List[Ca
     return out
 
 
-def run_detection(path: str, ball_model, roi_px) -> Tuple[Candidates, int, np.ndarray]:
-    """Single pass over the video. Returns (candidates, n_frames, OpenCV timestamps in seconds)."""
+def scan_timestamps(path: str) -> np.ndarray:
+    """OpenCV timestamp (seconds) of every decodable frame. Decoding only: no model is run."""
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video: {path}")
+    stamps: List[float] = []
+    while cap.grab():
+        stamps.append(float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.0)
+    cap.release()
+    return np.asarray(stamps)
+
+
+def run_detection(path: str, ball_model, roi_px, times: np.ndarray, scale: float
+                  ) -> Tuple[Candidates, TrackingWindow]:
+    """Ball detection, closed by the tracking window. Every frame is searched until the first validated
+    ball track appears; detection then runs up to F30 and stops. Frames inside the window count whether
+    or not the ball is found in them."""
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {path}")
     cands: Candidates = {}
-    stamps: List[float] = []
-    idx = 0
-    while True:
+    builder = TrackBuilder(times, scale)      # used only to find F0
+    start: Optional[int] = None
+    last = -1
+    for idx in range(len(times)):
+        if start is not None and idx >= start + BALL_TRACKING_WINDOW_FRAMES:
+            break
         ok, frame = cap.read()
         if not ok:
             break
-        stamps.append(float(cap.get(cv2.CAP_PROP_POS_MSEC)) / 1000.0)
+        last = idx
         lst = detect_ball_candidates(frame, ball_model, roi_px)
         if lst:
             cands[idx] = lst
-        idx += 1
-        if idx % 50 == 0:
-            print(f"  processed {idx} frames")
+        if start is None:
+            start = tracking_start(builder.step(idx, lst), cands, times, idx, scale)
+            if start is not None:
+                print(f"  ball track validated at frame {idx}: tracking window starts at frame {start}")
+        if (idx + 1) % 50 == 0:
+            print(f"  processed {idx + 1} frames")
     cap.release()
-    return cands, idx, np.asarray(stamps)
+    if start is None:
+        return cands, TrackingWindow()
+    return cands, TrackingWindow(start, min(start + BALL_TRACKING_WINDOW_FRAMES - 1, last))
 
 
 def calibrate_ball_size(samples: Sequence[Tuple[str, float]], ball_model, intrinsics_path: str,
@@ -2754,43 +2782,59 @@ def remove_static_candidates(cands: Candidates, times: np.ndarray, scale: float 
     return out
 
 
-def build_tracks(cands: Candidates, times: np.ndarray, scale: float) -> List[Track]:
-    """Multi-object tracking: each tentative track carries its own 2-D Kalman filter."""
-    finished: List[Track] = []
-    active: List[Tuple[KalmanFilter2D, Track]] = []
-    n = len(times)
-    median_dt = float(np.median(np.diff(times))) if n > 1 else 1 / 30
-    for f in range(n):
-        t = float(times[f])
+class TrackBuilder:
+    """Multi-object tracking: each tentative track carries its own 2-D Kalman filter. Fed one frame at
+    a time, so the same association serves the live search for F0 and the final track selection."""
+
+    def __init__(self, times: np.ndarray, scale: float):
+        self.times, self.scale = times, scale
+        self.finished: List[Track] = []
+        self.active: List[Tuple[KalmanFilter2D, Track]] = []
+        self.median_dt = float(np.median(np.diff(times))) if len(times) > 1 else 1 / 30
+
+    def step(self, f: int, here: List[Candidate]) -> List[Track]:
+        """Add frame `f`. Returns the tracks that received a detection in it."""
+        t = float(self.times[f])
         still = []
-        for kf, tr in active:
-            if t - kf.t > max(MAX_TRACK_GAP_S, 2.2 * median_dt):
-                finished.append(tr)
+        for kf, tr in self.active:
+            if t - kf.t > max(MAX_TRACK_GAP_S, 2.2 * self.median_dt):
+                self.finished.append(tr)
             else:
                 still.append((kf, tr))
-        active = still
-        here = cands.get(f, [])
+        self.active = still
         pairs = []
-        for ti, (kf, tr) in enumerate(active):
-            if kf.hits < 2 and t - kf.t > 2.5 * median_dt:
+        for ti, (kf, tr) in enumerate(self.active):
+            if kf.hits < 2 and t - kf.t > 2.5 * self.median_dt:
                 continue
             for ci, c in enumerate(here):
                 g = kf.gate(c, t)
                 if g["ok"]:
                     pairs.append((kf.hits < 3, association_cost(g, c), ti, ci, g))
         used_t, used_c = set(), set()
+        updated: List[Track] = []
         for _, _, ti, ci, g in sorted(pairs, key=lambda p: p[:4]):
             if ti in used_t or ci in used_c:
                 continue
-            kf, tr = active[ti]
+            kf, tr = self.active[ti]
             kf.update(here[ci], t, g)
             tr.append((f, here[ci]))
+            updated.append(tr)
             used_t.add(ti)
             used_c.add(ci)
         for ci, c in enumerate(here):
             if ci not in used_c:
-                active.append((KalmanFilter2D(c, t, scale), [(f, c)]))
-    return finished + [tr for _, tr in active]
+                self.active.append((KalmanFilter2D(c, t, self.scale), [(f, c)]))
+        return updated
+
+    def tracks(self) -> List[Track]:
+        return self.finished + [tr for _, tr in self.active]
+
+
+def build_tracks(cands: Candidates, times: np.ndarray, scale: float) -> List[Track]:
+    builder = TrackBuilder(times, scale)
+    for f in range(len(times)):
+        builder.step(f, cands.get(f, []))
+    return builder.tracks()
 
 
 def segmented_residuals(t, u, v) -> Tuple[np.ndarray, Optional[int]]:
@@ -2924,6 +2968,55 @@ def select_ball_track(cands: Candidates, times: np.ndarray, scale: float) -> Opt
     others = [t for k, t in enumerate(tracks) if k != scored[0][1] and len(t) >= REINIT_MIN_POINTS
               and score_track(t, times, scale, REINIT_MIN_POINTS, 20.0 * scale) > 0]
     return TrackSelection(best, excluded, len(tracks), low, others)
+
+
+# ============================================================================
+# TRACKING WINDOW  (F0 .. F30)
+# ============================================================================
+@dataclass
+class TrackingWindow:
+    start: Optional[int] = None     # F0; None: no validated ball track was ever obtained
+    end: Optional[int] = None       # last frame processed inside the window (F30 unless the video ended)
+
+    @property
+    def n_frames(self) -> int:
+        return 0 if self.start is None else self.end - self.start + 1
+
+    @property
+    def complete(self) -> bool:
+        return self.n_frames == BALL_TRACKING_WINDOW_FRAMES
+
+    def __contains__(self, frame: int) -> bool:
+        return self.start is not None and self.start <= frame <= self.end
+
+    def to_dict(self, valid_frames: int) -> Dict[str, Any]:
+        return dict(first_ball_tracking_frame=self.start, tracking_window_start_frame=self.start,
+                    tracking_window_end_frame=self.end, tracking_window_frames=self.n_frames,
+                    tracking_window_complete=self.complete, valid_tracking_frames=valid_frames,
+                    total_tracking_frames=self.n_frames)
+
+
+def tracking_start(updated: List[Track], cands: Candidates, times: np.ndarray, frame: int,
+                   scale: float) -> Optional[int]:
+    """F0, once a ball track passes the same validation as the final selection (static removal,
+    >= MIN_TRACK_POINTS points, >= MIN_TRACK_TRAVEL_PX travel, outlier cleaning). A single detection
+    never qualifies. Only the last BALL_TRACKING_WINDOW_FRAMES frames are considered, so the window
+    that opens here still contains the current frame."""
+    oldest = frame - BALL_TRACKING_WINDOW_FRAMES + 1
+    starts, moving = [], None
+    for tr in updated:
+        recent = [p for p in tr if p[0] >= oldest]
+        if score_track(recent, times, scale) <= 0:
+            continue
+        if moving is None:
+            moving = remove_static_candidates(cands, times[:frame + 1], scale)
+        kept = [p for p in recent if p[1] in moving.get(p[0], [])]
+        if score_track(kept, times, scale) <= 0:
+            continue
+        kept = trim_leading_outliers(clean_track(kept, times, scale)[0], times)[0]
+        if score_track(kept, times, scale) > 0:
+            starts.append(kept[0][0])
+    return min(starts) if starts else None
 
 
 # ---------------------------------------------------------------------------
@@ -3942,7 +4035,8 @@ def analyze_flight(rec2d: List[Record2D], cal: Calibration, release: ReleaseInfo
 def build_observation_ledger(raw: Candidates, cands: Candidates, selection: Optional[TrackSelection],
                              rec2d: List[Record2D], release_frame: Optional[int],
                              bounce: Optional[BounceResult], meas: Dict[int, Measurement3D],
-                             rec3d: List[Record3D]) -> List[Dict[str, Any]]:
+                             rec3d: List[Record3D], window: Optional[TrackingWindow] = None
+                             ) -> List[Dict[str, Any]]:
     """One entry per raw detection: was it used for the 3-D track, and if not, at which stage and why."""
     by2 = {r.frame: r for r in rec2d}
     by3 = {r.frame: r for r in rec3d}
@@ -3956,6 +4050,8 @@ def build_observation_ledger(raw: Candidates, cands: Candidates, selection: Opti
                                    reason=reason))
             if c not in cands.get(f, []):
                 entry("static_removal", False, "static false detection (same spot over a long time)")
+            elif window is not None and f not in window:
+                entry("tracking_window", False, "outside the ball tracking window")
             elif selection is None:
                 entry("tracking", False, "no ball flight found")
             elif rec is not None and rec.raw == c:
@@ -5087,16 +5183,25 @@ def print_report(res: SpeedResult, title: str = "RESULT (3-D Kalman, pre-bounce,
 def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
             person_provider: Optional[Callable[[Sequence[int]], Dict[int, List[Box]]]],
             frame_reader: Callable[[int], Optional[np.ndarray]], output_dir: str,
-            warnings: Optional[List[str]] = None) -> Dict[str, Any]:
-    """Everything after model inference on the ball: tracking -> speed -> outputs."""
+            warnings: Optional[List[str]] = None, window: Optional[TrackingWindow] = None,
+            stump_check: Optional[WicketDetection] = None) -> Dict[str, Any]:
+    """Everything after model inference on the ball: tracking -> speed -> outputs.
+    With a `window`, tracking and speed see only its frames. `stump_check` is the first-frames wicket
+    validation; when it failed no speed is attempted."""
     os.makedirs(output_dir, exist_ok=True)
 
     def out(name):
         return os.path.join(output_dir, name)
     warnings = list(warnings or [])
     scale = resolution_scale(meta.width, meta.height)
-    cands = remove_static_candidates(raw, meta.times, scale)
-    selection = select_ball_track(cands, meta.times, scale) if cands else None
+    # time base of the analysed frames: the Kalman filters cannot predict past the end of the window
+    times = meta.times if window is None or window.end is None else meta.times[:window.end + 1]
+    cands = remove_static_candidates(raw, times, scale)
+    tracked = cands if window is None else {f: c for f, c in cands.items() if f in window}
+    selection = select_ball_track(tracked, times, scale) if tracked else None
+    if window is not None and window.start is not None and not window.complete:
+        warnings.append(f"video ended before the tracking window closed: {window.n_frames} of "
+                        f"{BALL_TRACKING_WINDOW_FRAMES} frames processed")
     release, bounce, bounce_xyz = None, None, None
     recon: Optional[Dict[str, Any]] = None
     gc: Optional[Dict[str, Any]] = None
@@ -5105,20 +5210,27 @@ def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
     meas: Dict[int, Measurement3D] = {}
     post: List[Measurement3D] = []
 
-    if selection is None:
+    if stump_check is not None and not stump_check.ok:
+        speed = SpeedResult(False, f"{STUMPS_FAILED_MSG}: both wickets not validated in the first "
+                                   f"{STUMP_VALIDATION_FRAMES} frames ({stump_check.reason})")
+    elif window is not None and window.start is None:
+        speed = SpeedResult(False, "no ball flight found: no validated ball track, so the tracking window "
+                                   "never opened")
+    elif selection is None:
         speed = SpeedResult(False, "no ball flight found after false-detection removal")
     else:
         first = selection.track[0][0]
-        people = person_provider(list(release_window(first, meta.fps))) if person_provider else {}
+        people = (person_provider([i for i in release_window(first, meta.fps) if i < len(times)])
+                  if person_provider else {})
         release = find_release_frame(select_main_person(people), first, meta.fps)
-        release.frame = min(max(release.frame, 0), meta.n_frames - 1)
+        release.frame = min(max(release.frame, 0), len(times) - 1)
         print(f"Release frame: {release.frame}  ({release.method}, conf {release.confidence:.2f}) | "
               f"first ball frame: {first}")
-        rec2d = run_kalman_2d(selection, cands, meta.times, scale)
+        rec2d = run_kalman_2d(selection, tracked, times, scale)
         excluded_before = sum(r.frame < release.frame for r in rec2d)
         if excluded_before:
             warnings.append(f"{excluded_before} tracked point(s) before the release frame excluded")
-        result = analyze_flight(rec2d, cal, release, meta.times, meta.timing_source, selection.low_confidence,
+        result = analyze_flight(rec2d, cal, release, times, meta.timing_source, selection.low_confidence,
                                 (meta.width, meta.height), scale)
         speed, bounce, meas, rec3d = result.speed, result.bounce, result.meas, result.rec3d
         post, bounce_xyz = result.post, result.bounce_xyz
@@ -5146,8 +5258,14 @@ def analyze(meta: VideoMeta, cal: Calibration, raw: Candidates, roi,
     report = build_report(meta, cal, roi, raw, selection, release, rec2d, meas, rec3d, bounce, speed, warnings)
     report["reconstruction_validation"], report["ground_contact_check"] = recon, gc
     ledger = build_observation_ledger(raw, cands, selection, rec2d, release.frame if release else None,
-                                      bounce, meas, rec3d)
+                                      bounce, meas, rec3d, window)
     report["observation_ledger"], report["track_losses"] = ledger, track_losses(rec2d)
+    if window is not None:
+        report["tracking_window"] = window.to_dict(sum(r.measured for r in rec2d))
+    if stump_check is not None:
+        report["stump_validation"] = dict(passed=stump_check.ok, frames_checked=stump_check.frames_sampled,
+                                          frames_with_both_wickets=stump_check.frames_used,
+                                          reason=stump_check.reason or None)
     write_report(report, out("report.json"))
     print_frame_speeds(rec3d)
     print_report(speed, "SPEED: first measured point -> last measured point before the bounce "
@@ -5183,8 +5301,16 @@ def process_video(video_path: str, ball_model, bowler_model, stump_model, pitch_
                                                                 if ALLOW_ESTIMATED_INTRINSICS else
                                                                 "is NOT estimated (use --intrinsics, or "
                                                                 "--allow-estimated-intrinsics for a low-confidence result)")))
-    cal = calibrate(sample_calibration_frames(video_path, n_hint), stump_model, pitch_model,
-                    intrinsics_path, landmarks_path)
+    first_frames = [fr for _, fr in read_frames(video_path, range(STUMP_VALIDATION_FRAMES))]
+    stump_check = detect_wickets(first_frames, stump_model)
+    if stump_check.ok:
+        cal = calibrate(sample_calibration_frames(video_path, n_hint), stump_model, pitch_model,
+                        intrinsics_path, landmarks_path)
+    else:
+        cal = Calibration(image_size=(width, height), wickets=stump_check,
+                          reasons=[f"{STUMPS_FAILED_MSG}: {stump_check.reason}"],
+                          background=np.median(np.stack(first_frames), axis=0).astype(np.uint8))
+    del first_frames                        # full-resolution frames: free them before detection
     print(f"  status: {cal.status}")
     for a in cal.attempts:
         print(f"  - {a['source']}: {a['status']}" + (f" ({a['reason']})" if a["reason"] else ""))
@@ -5199,20 +5325,26 @@ def process_video(video_path: str, ball_model, bowler_model, stump_model, pitch_
     roi = compute_search_roi(width, height, cal)
     print(f"Search ROI (px): {roi}  ({roi[2] - roi[0]}x{roi[3] - roi[1]})")
 
-    print("Detecting ...")
-    SCALE_HITS.clear()
-    raw, n_frames, cv_ts = run_detection(video_path, ball_model, roi)
+    cv_ts = scan_timestamps(video_path)
+    n_frames = len(cv_ts)
     if n_frames < 2:
         raise RuntimeError("video has fewer than 2 decodable frames")
     fps_used, times, source, warnings = resolve_timing(fps, n_frames, get_timestamps(video_path, n_frames), cv_ts)
     for w in warnings:
         print("  note:", w)
     meta = VideoMeta(video_path, width, height, fps, fps_used, n_frames, times, source)
+    SCALE_HITS.clear()
+    if stump_check.ok:
+        print("Detecting ...")
+        raw, window = run_detection(video_path, ball_model, roi, times, resolution_scale(width, height))
+    else:
+        print(f"{STUMPS_FAILED_MSG}: ball detection skipped")
+        raw, window = {}, TrackingWindow()
     n_raw = sum(len(v) for v in raw.values())
     print(f"{n_frames} frames @ {fps_used:.2f} fps | {n_raw} raw ball detections in {len(raw)} frames | "
           f"timing: {source}")
     print("  raw hits per crop scale:", dict(sorted(SCALE_HITS.items())))
-    if n_raw < 10:
+    if stump_check.ok and n_raw < 10:
         print("  Very few ball detections. Try: lower DETECT_CONF, add scales to DETECT_SCALES, "
               "or check the ROI in ball_track_debug.png")
 
@@ -5220,7 +5352,7 @@ def process_video(video_path: str, ball_model, bowler_model, stump_model, pitch_
         found = ((i, detect_persons(fr, bowler_model)) for i, fr in read_frames(video_path, indices))
         return {i: boxes for i, boxes in found if boxes}
     return analyze(meta, cal, raw, roi, people_in if bowler_model is not None else None,
-                   lambda i: read_frame(video_path, i), output_dir, warnings)
+                   lambda i: read_frame(video_path, i), output_dir, warnings, window, stump_check)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

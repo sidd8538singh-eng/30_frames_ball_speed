@@ -69,7 +69,7 @@ class FinalVideoRenderer:
         # video, and a sensible size for portrait (phone) video.
         s = max(w, h) / 1920.0
 
-        has_speed = "NOT MEASURED" not in speed_text and "not detected" not in speed_text.lower()
+        has_speed = "km/h" in speed_text
         date_font = cv2.FONT_HERSHEY_SIMPLEX
         speed_font = cv2.FONT_HERSHEY_DUPLEX
         date_scale = max(0.35, 0.44 * s)

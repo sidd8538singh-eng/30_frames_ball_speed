@@ -424,6 +424,7 @@
       if (el.liveSpeedStatusBadge) {
         el.liveSpeedStatusBadge.className = 'measurement-pill calculating';
         el.liveSpeedStatusBadge.textContent = 'RECORDING DELIVERY...';
+        el.liveSpeedStatusBadge.title = '';
       }
 
       state.recordTimerInterval = setInterval(() => {
@@ -506,6 +507,7 @@
 
     } catch (e) {
       console.error('Live delivery processing error:', e);
+      setLiveReadouts(null, null, null);   // do not leave the previous delivery's speed on screen
       if (el.liveSpeedStatusBadge) {
         el.liveSpeedStatusBadge.className = 'measurement-pill not-measured';
         el.liveSpeedStatusBadge.textContent = 'PROCESSING FAILED';
@@ -515,29 +517,36 @@
     }
   }
 
+  // null / undefined values are shown as dashes, never as zero
+  function setLiveReadouts(speedKmh, c1c2Kmh, qcScore) {
+    const known = (v) => v !== null && v !== undefined;
+    if (el.liveSpeedNumber) el.liveSpeedNumber.textContent = known(speedKmh) ? speedKmh.toFixed(1) : '--.-';
+    if (el.liveSpeedMph) el.liveSpeedMph.textContent = known(speedKmh) ? `${(speedKmh * 0.621371).toFixed(1)} mph` : '--.- mph';
+    if (el.liveC1C2Speed) el.liveC1C2Speed.textContent = known(c1c2Kmh) ? `${c1c2Kmh.toFixed(1)} km/h` : '--.- km/h';
+    if (el.liveQcScore) el.liveQcScore.textContent = known(qcScore) ? `${Math.round(qcScore)} / 100` : '-- / 100';
+  }
+
   function displayLiveDeliveryResult(res) {
     if (!res) return;
-    const speedKmh = parseFloat(res.release_speed_kmh) || 0.0;
-    const speedMph = (speedKmh * 0.621371).toFixed(1);
-    const c1c2Kmh = parseFloat(res.c1_c2_speed_kmh) || 0.0;
-    const qcScore = res.qc_score || res.quality_score || 70;
-    const status = res.status || 'ESTIMATED';
+    const isMeasured = res.status === 'MEASURED' && Number(res.release_speed_kmh) > 0;
+    const speedKmh = isMeasured ? Number(res.release_speed_kmh) : null;
+    const c1c2Kmh = isMeasured && Number(res.c1_c2_speed_kmh) > 0 ? Number(res.c1_c2_speed_kmh) : null;
 
-    if (el.liveSpeedNumber) el.liveSpeedNumber.textContent = speedKmh > 0 ? speedKmh.toFixed(1) : '--.-';
-    if (el.liveSpeedMph) el.liveSpeedMph.textContent = speedKmh > 0 ? `${speedMph} mph` : '--.- mph';
-    if (el.liveC1C2Speed) el.liveC1C2Speed.textContent = `${c1c2Kmh.toFixed(1)} km/h`;
-    if (el.liveQcScore) el.liveQcScore.textContent = `${Math.round(qcScore)} / 100`;
+    setLiveReadouts(speedKmh, c1c2Kmh, res.qc_score);
 
     if (el.liveSpeedStatusBadge) {
-      el.liveSpeedStatusBadge.className = 'measurement-pill measured';
-      el.liveSpeedStatusBadge.textContent = `${status}: ${speedKmh.toFixed(1)} KM/H`;
+      el.liveSpeedStatusBadge.className = `measurement-pill ${isMeasured ? 'measured' : 'not-measured'}`;
+      el.liveSpeedStatusBadge.textContent = isMeasured
+        ? `MEASURED: ${speedKmh.toFixed(1)} KM/H`
+        : (res.message || 'NOT MEASURED');
+      el.liveSpeedStatusBadge.title = isMeasured ? '' : (res.rejection_reason || '');
     }
 
     state.sessionDeliveries.unshift({
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-      speedKmh: speedKmh.toFixed(1),
-      c1c2Kmh: c1c2Kmh.toFixed(1),
-      status: status
+      speedKmh: isMeasured ? speedKmh.toFixed(1) : null,
+      c1c2Kmh: c1c2Kmh !== null ? c1c2Kmh.toFixed(1) : '--.-',
+      status: isMeasured ? 'MEASURED' : 'NOT_MEASURED'
     });
 
     renderDeliveriesLog();
@@ -559,8 +568,10 @@
       <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:var(--bg-secondary); border:1px solid var(--border-subtle); border-radius:8px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <span style="font-weight:700; color:var(--navy-accent); font-size:14px;">#${state.sessionDeliveries.length - idx}</span>
-          <strong style="font-size:16px; color:#0f172a;">${d.speedKmh} km/h</strong>
-          <span style="font-size:12px; color:#64748b;">(C1-C2: ${d.c1c2Kmh})</span>
+          ${d.speedKmh !== null
+            ? `<strong style="font-size:16px; color:#0f172a;">${d.speedKmh} km/h</strong>
+          <span style="font-size:12px; color:#64748b;">(C1-C2: ${d.c1c2Kmh})</span>`
+            : '<strong style="font-size:14px; color:var(--danger-red);">Not measured</strong>'}
         </div>
         <span style="font-size:11px; font-weight:600; color:#64748b;">${d.time}</span>
       </div>
