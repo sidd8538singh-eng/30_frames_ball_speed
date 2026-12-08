@@ -1,0 +1,45 @@
+{
+  "request": "GET /api/app/result/{request_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "request_id": "0cc78dc3fc2f4454acb6eb9e0f0e057d",
+    "player_id": "PLAYER123",
+    "status": "COMPLETED",
+    "setup_validation_id": "3e7738caf91945fb9942adcc0fb06c9e",
+    "speed": {
+      "release_kmh": 113.6,
+      "release_mph": 70.6,
+      "c1_c2_kmh": 113.6,
+      "speed_kmh": 113.59023172764651,
+      "main_v5_speed_kmh": 113.59023172764651,
+      "along_pitch_average_kmh": null,
+      "speed_method": "main_v5",
+      "sample_count": 0,
+      "status": "valid",
+      "uncertainty_kmh": 14.743457928900883,
+      "confidence": 0.5
+    },
+    "speed_type": "MEASURED",
+    "speed_method": "main_v5",
+    "quality_score": 50.0,
+    "message": null,
+    "input_video_url": "https://TEST-SERVER-URL/api/app/video/0cc78dc3fc2f4454acb6eb9e0f0e057d?type=input",
+    "output_video_url": "https://TEST-SERVER-URL/api/app/video/0cc78dc3fc2f4454acb6eb9e0f0e057d?type=output",
+    "json_report_url": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/report.json",
+    "outputs": {
+      "annotated_video": "https://TEST-SERVER-URL/api/app/video/0cc78dc3fc2f4454acb6eb9e0f0e057d?type=output",
+      "ball_tracking_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/ball_track_debug.png",
+      "kalman_2d_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/ball_2d_kalman_debug.png",
+      "kalman_3d_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/ball_3d_kalman_debug.png",
+      "line_calibration_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/line_calibration_debug.png",
+      "homography_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/homography_debug.png",
+      "release_debug": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/release_debug.png",
+      "v5_report": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/v5_report.json",
+      "json_report": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/report.json",
+      "excel_report": "https://TEST-SERVER-URL/api/app/artifact/0cc78dc3fc2f4454acb6eb9e0f0e057d/summary.xlsx"
+    },
+    "publishable": true,
+    "publish_blockers": []
+  }
+}

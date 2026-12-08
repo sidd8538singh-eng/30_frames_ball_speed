@@ -1,0 +1,210 @@
+{
+  "request": "GET /api/app/setup-validation/{validation_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "validation_id": "fe6698e15c384398b3827755a2e4fcfd",
+    "job_status": "COMPLETED",
+    "progress_pct": 100.0,
+    "stage": "Validation finished",
+    "validation_status": "FAIL",
+    "setup_ready": false,
+    "can_start_analysis": false,
+    "test_video": {
+      "filename": "setup.mp4",
+      "fps": 60.0,
+      "declared_fps": 60.0,
+      "resolution": "1080x1920",
+      "duration_seconds": 6.0,
+      "frames": 360,
+      "timing_source": "ffprobe",
+      "fps_warning": false,
+      "fps_warning_message": null
+    },
+    "player_id": "FAIL_PLAYER1",
+    "device_id": "PHONE1",
+    "venue_id": "GROUND2",
+    "queued_at": "2026-12-08T11:50:10.365404+00:00",
+    "attempts": 1,
+    "validation_timestamp": "2026-12-08T11:50:21.565599+00:00",
+    "checks": {
+      "near_wicket": {
+        "status": "PASS",
+        "reason": "3 stumps and 2 bails verified",
+        "details": {
+          "detection_fraction": 1.0,
+          "height_px": 473.2,
+          "box": [
+            419.1,
+            1233.6,
+            576.6,
+            1706.8
+          ],
+          "stumps": 3,
+          "bails": 2,
+          "frames_checked": 12
+        },
+        "label": "Near wicket - 3 stumps + 2 bails"
+      },
+      "far_wicket": {
+        "status": "PASS",
+        "reason": "3 stumps and 2 bails verified",
+        "details": {
+          "detection_fraction": 1.0,
+          "height_px": 84.2,
+          "box": [
+            543.5,
+            576.4,
+            570.3,
+            660.6
+          ],
+          "stumps": 3,
+          "bails": 2,
+          "frames_checked": 12
+        },
+        "label": "Far wicket - 3 stumps + 2 bails"
+      },
+      "near_crease": {
+        "status": "FAIL",
+        "reason": "bowling crease not found: no long near-horizontal white line passes through the base of the near wicket",
+        "details": {},
+        "label": "Near popping crease"
+      },
+      "far_crease": {
+        "status": "FAIL",
+        "reason": "its position cannot be verified without a valid calibration",
+        "details": {},
+        "label": "Far popping crease"
+      },
+      "middle_stump_alignment": {
+        "status": "PASS",
+        "reason": "middle stumps aligned, axis tilt 3.3 deg",
+        "details": {
+          "axis_tilt_deg": 3.28,
+          "near_offset_frac": 0.039,
+          "far_offset_frac": 0.016
+        },
+        "label": "Middle stump alignment"
+      },
+      "camera_alignment": {
+        "status": "FAIL",
+        "reason": "near popping crease is not verified; far popping crease is not verified; the camera position could not be determined, so the viewing angle cannot be judged",
+        "details": {},
+        "label": "Camera alignment"
+      },
+      "camera_stability": {
+        "status": "PASS",
+        "reason": "stable: largest movement 0.01 px",
+        "details": {
+          "measurements": 71,
+          "unmeasured_fraction": 0.0,
+          "max_frame_to_frame_px": 0.0,
+          "max_drift_px": 0.01,
+          "max_rotation_deg": 0.0,
+          "limit_frame_to_frame_px": 3.5,
+          "limit_drift_px": 10.0
+        },
+        "label": "Camera stability"
+      },
+      "video_quality": {
+        "status": "PASS",
+        "reason": "1080x1920 at 60.0 FPS, sharp and well exposed",
+        "details": {
+          "resolution": "1080x1920",
+          "actual_fps": 60.0,
+          "declared_fps": 60.0,
+          "timing_source": "ffprobe",
+          "irregular_frame_fraction": 0.0,
+          "blur_metric": 0.172,
+          "blurry_frame_fraction": 0.0,
+          "mean_brightness": 152.8,
+          "clipped_white_fraction": 0.0,
+          "clipped_black_fraction": 0.0
+        },
+        "label": "Focus, exposure and FPS"
+      },
+      "metric_calibration": {
+        "status": "FAIL",
+        "reason": "[white creases + wicket bases (pose solved from explicit ground constraints)] bowling crease not found: no long near-horizontal white line passes through the base of the near wicket; [image_processing(colour edges + bowling creases)] left pitch edge is not a reliable straight line (33/33 inliers)",
+        "details": {
+          "status": "invalid",
+          "method": "white creases + wicket bases (pose solved from explicit ground constraints)",
+          "pitch_length_m": 20.12,
+          "reprojection_rms_px": null,
+          "reprojection_limit_px": 5.0,
+          "intrinsics": null,
+          "focal_length_px": null,
+          "drs_line_valid": true,
+          "camera_position": {},
+          "warnings": []
+        },
+        "label": "Metric calibration"
+      },
+      "continuous_verification": {
+        "status": "FAIL",
+        "reason": "conditions held for only 0.0 of 5.0 s (near crease not verified, far crease not verified, pitch geometry not calibrated)",
+        "details": {
+          "duration_seconds": 0.0,
+          "longest_run_seconds": 0.0,
+          "required_seconds": 5.0,
+          "frames_checked": 24,
+          "frames_passed": 0
+        },
+        "label": "Continuous verification"
+      }
+    },
+    "failure_reasons": [
+      "Near popping crease: bowling crease not found: no long near-horizontal white line passes through the base of the near wicket",
+      "Far popping crease: its position cannot be verified without a valid calibration",
+      "Camera alignment: near popping crease is not verified; far popping crease is not verified; the camera position could not be determined, so the viewing angle cannot be judged",
+      "Metric calibration: [white creases + wicket bases (pose solved from explicit ground constraints)] bowling crease not found: no long near-horizontal white line passes through the base of the near wicket; [image_processing(colour edges + bowling creases)] left pitch edge is not a reliable straight line (33/33 inliers)",
+      "Continuous verification: conditions held for only 0.0 of 5.0 s (near crease not verified, far crease not verified, pitch geometry not calibrated)"
+    ],
+    "error": null,
+    "verification": {
+      "duration_seconds": 0.0,
+      "required_seconds": 5.0
+    },
+    "diagnostics": {
+      "preview_image": "https://TEST-SERVER-URL/api/app/setup-validation/fe6698e15c384398b3827755a2e4fcfd/preview",
+      "calibration": {
+        "status": "invalid",
+        "method": "white creases + wicket bases (pose solved from explicit ground constraints)",
+        "pitch_length_m": 20.12,
+        "reprojection_rms_px": null,
+        "reprojection_limit_px": 5.0,
+        "intrinsics": null,
+        "focal_length_px": null,
+        "drs_line_valid": true,
+        "camera_position": {},
+        "warnings": [],
+        "drs_line": {
+          "near_point": [
+            497.84,
+            1706.81
+          ],
+          "far_point": [
+            556.91,
+            660.58
+          ],
+          "real_distance_m": 20.12,
+          "pixel_length": 1047.9,
+          "angle_deg": -86.77,
+          "midpoint": [
+            527.38,
+            1183.7
+          ],
+          "direction_vector_2d": [
+            0.0564,
+            -0.9984
+          ],
+          "is_valid": true,
+          "is_provisional": false,
+          "confidence": 0.9,
+          "validation_notes": []
+        }
+      }
+    },
+    "setup_validity": null
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "request": "GET /api/app/artifact/{request_id}/report.json  (excerpt: some fields only)",
+  "http_status": 200,
+  "response": {
+    "source_fps": 60.0,
+    "video_quality_status": "ACCEPTABLE",
+    "fps_warning": false,
+    "fps_warning_message": null,
+    "recommended_fps": 120,
+    "stumps_detected": true,
+    "stump_validation": {
+      "passed": true,
+      "frames_checked": 20,
+      "frames_with_both_wickets": 20,
+      "reason": null
+    },
+    "warnings": [
+      "20.12 m wicket distance is a FIT constraint here (not an independent check)",
+      "intrinsics file states no focal_rel_std: 1% assumed",
+      "confidence capped: ball box size (DIAMETER_CORRECTION) is not calibrated"
+    ]
+  }
+}

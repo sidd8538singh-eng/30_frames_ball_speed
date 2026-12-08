@@ -1,0 +1,13 @@
+{
+  "request": "GET /api/app/setup-validation/status?player_id={player_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "player_id": "PLAYER_A",
+    "setup_status": "SUPERSEDED",
+    "setup_ready": false,
+    "validation_id": "c017e20649b7463bbdd62310564bbb6d",
+    "validation_timestamp": "2026-12-08T11:51:58.542620+00:00",
+    "expires_at": "2026-12-08T15:51:58.542620+00:00"
+  }
+}

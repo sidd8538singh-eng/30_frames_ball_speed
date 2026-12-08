@@ -1,0 +1,13 @@
+{
+  "request": "POST /api/app/setup-validation  (multipart: player_id, file, operator_id, venue_id, device_id)",
+  "http_status": 202,
+  "response": {
+    "success": true,
+    "validation_id": "98c3efef616e4191afa6fcb34f4cda59",
+    "player_id": "PLAYER123",
+    "operator_id": "OP1",
+    "device_id": "PHONE1",
+    "venue_id": "GROUND1",
+    "job_status": "QUEUED"
+  }
+}

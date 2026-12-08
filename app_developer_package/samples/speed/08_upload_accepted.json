@@ -1,0 +1,11 @@
+{
+  "request": "POST /api/app/analyze  (multipart: player_id, video, validation_id, operator_id, venue_id, device_id)",
+  "http_status": 202,
+  "response": {
+    "success": true,
+    "request_id": "0cc78dc3fc2f4454acb6eb9e0f0e057d",
+    "player_id": "PLAYER123",
+    "status": "PROCESSING",
+    "setup_validation_id": "3e7738caf91945fb9942adcc0fb06c9e"
+  }
+}

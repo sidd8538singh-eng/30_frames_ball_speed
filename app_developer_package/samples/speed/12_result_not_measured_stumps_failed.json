@@ -1,0 +1,47 @@
+{
+  "request": "GET /api/app/result/{request_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "request_id": "39080ab0e2304080b7fb630845ed83f0",
+    "player_id": "PLAYER123",
+    "status": "COMPLETED",
+    "setup_validation_id": "3e7738caf91945fb9942adcc0fb06c9e",
+    "speed": {
+      "release_kmh": null,
+      "release_mph": null,
+      "c1_c2_kmh": null,
+      "speed_kmh": null,
+      "main_v5_speed_kmh": null,
+      "along_pitch_average_kmh": null,
+      "speed_method": "unavailable",
+      "sample_count": 0,
+      "status": "invalid",
+      "uncertainty_kmh": null,
+      "confidence": 0.0
+    },
+    "speed_type": "NOT_MEASURED",
+    "speed_method": "unavailable",
+    "quality_score": 0.0,
+    "message": "Stumps failed",
+    "input_video_url": "https://TEST-SERVER-URL/api/app/video/39080ab0e2304080b7fb630845ed83f0?type=input",
+    "output_video_url": "https://TEST-SERVER-URL/api/app/video/39080ab0e2304080b7fb630845ed83f0?type=output",
+    "json_report_url": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/report.json",
+    "outputs": {
+      "annotated_video": "https://TEST-SERVER-URL/api/app/video/39080ab0e2304080b7fb630845ed83f0?type=output",
+      "ball_tracking_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/ball_track_debug.png",
+      "kalman_2d_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/ball_2d_kalman_debug.png",
+      "kalman_3d_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/ball_3d_kalman_debug.png",
+      "line_calibration_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/line_calibration_debug.png",
+      "homography_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/homography_debug.png",
+      "release_debug": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/release_debug.png",
+      "v5_report": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/v5_report.json",
+      "json_report": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/report.json",
+      "excel_report": "https://TEST-SERVER-URL/api/app/artifact/39080ab0e2304080b7fb630845ed83f0/summary.xlsx"
+    },
+    "publishable": false,
+    "publish_blockers": [
+      "NOT_MEASURED"
+    ]
+  }
+}

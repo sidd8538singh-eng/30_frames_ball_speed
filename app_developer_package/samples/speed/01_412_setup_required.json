@@ -1,0 +1,9 @@
+{
+  "request": "POST /api/app/analyze  (multipart: player_id, video, validation_id, operator_id, venue_id, device_id)  -- no validation_id",
+  "http_status": 412,
+  "response": {
+    "success": false,
+    "message": "A camera setup validation_id is required.",
+    "code": "SETUP_REQUIRED"
+  }
+}

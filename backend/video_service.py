@@ -169,7 +169,7 @@ class VideoService:
         }
 
     def get_frame_rate_info(self, video_path: str) -> Dict[str, Any]:
-        """Original fps, quality status and tracking window, measured the same way the analysis does."""
+        """Original fps and quality status, measured the same way the analysis does."""
         fps = v5.video_info(video_path)[0]
         return v5.video_quality(v5.source_timing(video_path, fps)[0])
 

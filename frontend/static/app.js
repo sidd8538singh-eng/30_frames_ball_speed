@@ -115,7 +115,6 @@
 
     // Live Speed Hero Card & History
     metaQuality: document.getElementById('metaQuality'),
-    metaWindow: document.getElementById('metaWindow'),
     fpsWarning: document.getElementById('fpsWarning'),
     liveSpeedNumber: document.getElementById('liveSpeedNumber'),
     liveSpeedMph: document.getElementById('liveSpeedMph'),
@@ -818,7 +817,6 @@
   function showFrameRateInfo(meta) {
     const known = meta && meta.video_quality_status;
     if (el.metaQuality) el.metaQuality.textContent = known ? meta.video_quality_status : '--';
-    if (el.metaWindow) el.metaWindow.textContent = known && meta.tracking_window_frames ? `${meta.tracking_window_frames} Frames` : '--';
     if (el.fpsWarning) {
       el.fpsWarning.textContent = (known && meta.fps_warning_message) || '';
       el.fpsWarning.style.display = el.fpsWarning.textContent ? 'block' : 'none';

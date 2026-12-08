@@ -1,0 +1,9 @@
+{
+  "request": "POST /api/app/analyze  (multipart: player_id, video, validation_id, operator_id, venue_id, device_id)",
+  "http_status": 412,
+  "response": {
+    "success": false,
+    "message": "Unknown validation_id.",
+    "code": "SETUP_UNKNOWN"
+  }
+}

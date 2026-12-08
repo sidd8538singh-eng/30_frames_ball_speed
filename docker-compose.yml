@@ -10,7 +10,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: cricket-ball-speed
+    # set CONTAINER_NAME (and PORT) to run a Test instance next to the Live one
+    container_name: ${CONTAINER_NAME:-cricket-ball-speed}
     restart: unless-stopped
     ports:
       - "${PORT:-8000}:8000"
@@ -23,6 +24,9 @@ services:
       - APP_API_KEY=${APP_API_KEY:-}
       - APP_PUBLIC_BASE_URL=${APP_PUBLIC_BASE_URL:-}
       - APP_MAX_UPLOAD_MB=${APP_MAX_UPLOAD_MB:-200}
+      - SETUP_VALIDITY_HOURS=${SETUP_VALIDITY_HOURS:-4}
+      - APP_SETUP_QUEUE_LIMIT=${APP_SETUP_QUEUE_LIMIT:-20}
+      - APP_REQUIRE_SETUP_VALIDATION=${APP_REQUIRE_SETUP_VALIDATION:-false}
       - APP_ADMIN_PASSWORD=${APP_ADMIN_PASSWORD:-}
     volumes:
       # Persistent storage mount: saves uploads, reports, videos, and locked calibrations

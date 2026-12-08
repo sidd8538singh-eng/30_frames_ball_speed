@@ -1,0 +1,8 @@
+{
+  "request": "POST /api/app/setup-validation  (multipart: player_id, file, operator_id, venue_id, device_id)",
+  "http_status": 429,
+  "response": {
+    "success": false,
+    "message": "Too many setup validations are waiting. Try again shortly."
+  }
+}

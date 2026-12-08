@@ -11,17 +11,19 @@ detection, timestamps and calibration (the same calibration a bowling video goes
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
+import queue
 import re
 import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -853,9 +855,40 @@ class ValidationBusy(RuntimeError):
     pass
 
 
+class QueueFull(RuntimeError):
+    pass
+
+
+def validity_hours() -> float:
+    """How long a passed mobile app validation may be used (env SETUP_VALIDITY_HOURS)."""
+    try:
+        hours = float(os.getenv("SETUP_VALIDITY_HOURS", "4"))
+    except ValueError:
+        return 4.0
+    return hours if math.isfinite(hours) and 0 < hours <= 24 * 365 else 4.0
+
+
+def queue_limit() -> int:
+    """Mobile app validations that may be waiting or running (env APP_SETUP_QUEUE_LIMIT)."""
+    try:
+        return max(1, int(os.getenv("APP_SETUP_QUEUE_LIMIT", "20")))
+    except ValueError:
+        return 20
+
+
+def setup_key(owner: Dict[str, Any]) -> str:
+    """The camera setup a mobile app validation belongs to. venue_id + device_id name one fixed camera that
+    any player may use; without both of them the setup stays with the player."""
+    venue, device = owner.get("venue_id"), owner.get("device_id")
+    name = f"camera|{venue}|{device}" if venue and device else \
+        f"player|{owner.get('player_id')}|{venue or ''}|{device or ''}"
+    return hashlib.sha256(name.encode("utf-8")).hexdigest()
+
+
 class SetupValidationManager:
-    """One validation at a time. The latest result is the setup status: one for the website, and one per
-    player for the mobile app (a player_id never changes the website's status)."""
+    """One validation runs at a time. The website is refused while one is running (start); the mobile app
+    is queued (submit). The latest result is the setup status: one for the website, and one per player for
+    the app (an app validation never changes the website's status)."""
 
     def __init__(self, storage_dir: str = STORAGE_DIR, model_loader: Optional[Callable[[], Dict[str, Any]]] = None):
         self.storage_dir = storage_dir
@@ -864,6 +897,11 @@ class SetupValidationManager:
         self._run_lock = threading.Lock()
         self._file_lock = threading.Lock()
         self._running_id: Optional[str] = None
+        self._state_lock = threading.Lock()
+        self._queue: "queue.Queue[Tuple[Dict[str, Any], str]]" = queue.Queue()
+        self._pending: set = set()                  # app validations waiting or running
+        self._order: List[str] = []                 # app validations waiting, oldest first
+        self._worker: Optional[threading.Thread] = None
 
     def _load_models(self) -> Dict[str, Any]:
         """Own instance of the existing weights, so a running speed analysis is never touched."""
@@ -910,37 +948,49 @@ class SetupValidationManager:
             return os.path.join(self.storage_dir, "players", f"{player_id}.json")
         return self._status_path
 
-    # -- public --------------------------------------------------------------
-    def start(self, filename: str, stream: Any, max_bytes: int, player_id: Optional[str] = None) -> str:
+    def _setup_file(self, record: Dict[str, Any]) -> str:
+        return os.path.join(self.storage_dir, "setups", f"{setup_key(record)}.json")
+
+    def _save_upload(self, validation_id: str, filename: str, stream: Any, max_bytes: int) -> str:
+        folder = os.path.join(self.storage_dir, validation_id)
+        os.makedirs(folder, exist_ok=True)
+        video_path = os.path.join(folder, "setup_test" + os.path.splitext(filename)[1].lower())
+        size = 0
+        with open(video_path, "wb") as out:
+            while chunk := stream.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_bytes:
+                    break
+                out.write(chunk)
+        if size > max_bytes:
+            os.remove(video_path)
+            os.rmdir(folder)
+            raise OverflowError(f"The video is larger than {max_bytes // (1024 * 1024)} MB.")
+        return video_path
+
+    @staticmethod
+    def _new_record(validation_id: str, filename: str, job_status: str, stage: str) -> Dict[str, Any]:
+        return {"validation_id": validation_id, "job_status": job_status, "progress_pct": 0.0, "stage": stage,
+                "validation_status": None, "setup_ready": False, "can_start_analysis": False,
+                "test_video": {"filename": os.path.basename(filename)}}
+
+    @staticmethod
+    def _validating(validation_id: str) -> Dict[str, Any]:
+        # A revalidation in progress is not a verified setup.
+        return {"setup_status": "VALIDATING", "setup_ready": False, "validation_id": validation_id,
+                "validation_timestamp": None}
+
+    # -- website -------------------------------------------------------------
+    def start(self, filename: str, stream: Any, max_bytes: int) -> str:
         if not self._run_lock.acquire(blocking=False):
             raise ValidationBusy("A setup validation is already running.")
         try:
             validation_id = uuid.uuid4().hex
-            folder = os.path.join(self.storage_dir, validation_id)
-            os.makedirs(folder, exist_ok=True)
-            video_path = os.path.join(folder, "setup_test" + os.path.splitext(filename)[1].lower())
-            size = 0
-            with open(video_path, "wb") as out:
-                while chunk := stream.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > max_bytes:
-                        break
-                    out.write(chunk)
-            if size > max_bytes:
-                os.remove(video_path)
-                os.rmdir(folder)
-                raise OverflowError(f"The video is larger than {max_bytes // (1024 * 1024)} MB.")
-            record = {"validation_id": validation_id, "job_status": "PROCESSING", "progress_pct": 0.0,
-                      "stage": "Starting", "validation_status": None, "setup_ready": False,
-                      "can_start_analysis": False, "test_video": {"filename": os.path.basename(filename)}}
-            if player_id:
-                record["player_id"] = player_id
+            video_path = self._save_upload(validation_id, filename, stream, max_bytes)
+            record = self._new_record(validation_id, filename, "PROCESSING", "Starting")
             self._write(self._report_path(validation_id), record)
             self._running_id = validation_id
-            # A revalidation in progress is not a verified setup.
-            self._write(self._status_file(player_id), {"setup_status": "VALIDATING", "setup_ready": False,
-                                                       "validation_id": validation_id,
-                                                       "validation_timestamp": None})
+            self._write(self._status_path, self._validating(validation_id))
             threading.Thread(target=self._run, args=(record, video_path), daemon=True,
                              name="setup-validation").start()
             return validation_id
@@ -948,6 +998,80 @@ class SetupValidationManager:
             self._running_id = None
             self._run_lock.release()
             raise
+
+    # -- mobile app queue ----------------------------------------------------
+    def submit(self, filename: str, stream: Any, max_bytes: int, owner: Dict[str, str]) -> str:
+        """Accepts an app validation even while another runs. `owner` holds player_id and optionally
+        operator_id, device_id and venue_id, all already validated (player_id becomes a file name)."""
+        validation_id = uuid.uuid4().hex
+        with self._state_lock:
+            if len(self._pending) >= queue_limit():
+                raise QueueFull("Too many setup validations are waiting. Try again shortly.")
+            self._pending.add(validation_id)
+        try:
+            video_path = self._save_upload(validation_id, filename, stream, max_bytes)
+            record = self._new_record(validation_id, filename, "QUEUED", "Waiting in queue")
+            record.update(owner, queued_at=datetime.now(timezone.utc).isoformat())
+            with self._state_lock:
+                self._write(self._report_path(validation_id), record)
+                self._write(self._status_file(record["player_id"]), self._validating(validation_id))
+                # from here on, earlier validations of the same camera setup are superseded
+                self._write(self._setup_file(record), {"validation_id": validation_id})
+                self._enqueue(record, video_path)
+        except BaseException:
+            self._pending.discard(validation_id)
+            raise
+        self._ensure_worker()
+        return validation_id
+
+    def _enqueue(self, record: Dict[str, Any], video_path: str) -> None:
+        self._pending.add(record["validation_id"])
+        self._order.append(record["validation_id"])
+        self._queue.put((record, video_path))
+
+    def _ensure_worker(self) -> None:
+        with self._state_lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._work, daemon=True, name="setup-validation-queue")
+                self._worker.start()
+
+    def _work(self) -> None:
+        while True:
+            record, video_path = self._queue.get()
+            validation_id = record["validation_id"]
+            self._run_lock.acquire()                # a website validation may be running
+            self._running_id = validation_id
+            try:
+                with self._state_lock:
+                    self._order.remove(validation_id)
+                try:
+                    record.update(job_status="PROCESSING", stage="Starting",
+                                  attempts=record.get("attempts", 0) + 1)
+                    self._write(self._report_path(validation_id), record)
+                finally:
+                    self._run(record, video_path)   # releases the run lock
+            except Exception:
+                logger.exception("Queued setup validation %s failed", validation_id)
+            finally:
+                self._pending.discard(validation_id)
+
+    def resume(self) -> None:
+        """After a server restart: queue again the app validations that were waiting or running."""
+        if not os.path.isdir(self.storage_dir):
+            return
+        records = (self.report(name) for name in os.listdir(self.storage_dir))
+        waiting = [r for r in records if r and r.get("player_id") and r.get("job_status") != "COMPLETED"]
+        for record in sorted(waiting, key=lambda r: r.get("queued_at", "")):
+            folder = os.path.join(self.storage_dir, record["validation_id"])
+            video = next((os.path.join(folder, n) for n in os.listdir(folder) if n.startswith("setup_test.")), None)
+            if video is None or record.get("attempts", 0) >= 2:     # do not retry a crashing video forever
+                self._interrupted(record)
+                continue
+            record.update(job_status="QUEUED", progress_pct=0.0, stage="Waiting in queue")
+            self._write(self._report_path(record["validation_id"]), record)
+            self._enqueue(record, video)
+        if self._order:
+            self._ensure_worker()
 
     def _run(self, record: Dict[str, Any], video_path: str) -> None:
         validation_id = record["validation_id"]
@@ -983,7 +1107,10 @@ class SetupValidationManager:
         validation_id = record["validation_id"]
         reasons = decide(result["checks"])
         ready = not reasons
-        timestamp = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        timestamp = now.isoformat()
+        if record.get("player_id") and ready:
+            record["expires_at"] = (now + timedelta(hours=validity_hours())).isoformat()
         continuity = result["checks"]["continuous_verification"].get("details") or {}
         record.update(
             job_status="COMPLETED", progress_pct=100.0, stage="Validation finished",
@@ -998,26 +1125,90 @@ class SetupValidationManager:
                          "calibration": result.get("calibration")},
         )
         self._write(self._report_path(validation_id), record)
-        self._write(self._status_file(record.get("player_id")),
-                    {"setup_status": "READY" if ready else "NOT_READY", "setup_ready": ready,
-                     "validation_id": validation_id, "validation_timestamp": timestamp})
+        latest = {"setup_status": "READY" if ready else "NOT_READY", "setup_ready": ready,
+                  "validation_id": validation_id, "validation_timestamp": timestamp}
+        if not record.get("player_id"):
+            self._write(self._status_path, latest)
+            return
+        with self._state_lock:
+            path = self._status_file(record["player_id"])
+            current = self._read(path)
+            if current is None or current.get("validation_id") == validation_id:  # a newer upload keeps its own
+                self._write(path, latest)
+
+    def _interrupted(self, record: Dict[str, Any]) -> None:
+        checks = {k: {**_check(False, "not verified: the validation was interrupted"), "label": v}
+                  for k, v in CHECK_LABELS.items()}
+        self._finish(record, {"checks": checks, "error": "the validation was interrupted"})
 
     def status(self, player_id: Optional[str] = None) -> Dict[str, Any]:
         path = self._status_file(player_id)
         latest = self._read(path)
         if latest is None:
-            return {"setup_status": "NOT_CHECKED", "setup_ready": False, "validation_id": None,
-                    "validation_timestamp": None}
-        if latest["setup_status"] == "VALIDATING" and latest["validation_id"] != self._running_id:
+            empty = {"setup_status": "NOT_CHECKED", "setup_ready": False, "validation_id": None,
+                     "validation_timestamp": None}
+            return {**empty, "expires_at": None} if player_id else empty
+        if latest["setup_status"] == "VALIDATING" and latest["validation_id"] != self._running_id \
+                and latest["validation_id"] not in self._pending:
             latest = self._read(path)                   # it may have just finished
             if latest["setup_status"] == "VALIDATING":
-                checks = {k: {**_check(False, "not verified: the validation was interrupted"), "label": v}
-                          for k, v in CHECK_LABELS.items()}
-                record = self.report(latest["validation_id"]) or {"validation_id": latest["validation_id"],
-                                                                  "test_video": {}, "player_id": player_id}
-                self._finish(record, {"checks": checks, "error": "the validation was interrupted"})
+                self._interrupted(self.report(latest["validation_id"]) or {
+                    "validation_id": latest["validation_id"], "test_video": {}, "player_id": player_id})
                 latest = self._read(path)
+        if player_id:
+            record = self.report(latest["validation_id"]) or {}
+            state = self.validity(record)
+            if state in ("EXPIRED", "SUPERSEDED"):
+                latest.update(setup_status=state, setup_ready=False)
+            latest["expires_at"] = record.get("expires_at")
         return latest
+
+    def validity(self, record: Dict[str, Any]) -> Optional[str]:
+        """VALID, EXPIRED or SUPERSEDED for a passed app validation; None for anything else."""
+        if not record.get("player_id") or record.get("validation_status") != "PASS":
+            return None
+        newest = self._read(self._setup_file(record))
+        if newest and newest.get("validation_id") != record["validation_id"]:
+            return "SUPERSEDED"
+        expires = record.get("expires_at")
+        if not expires or datetime.now(timezone.utc) >= datetime.fromisoformat(expires):
+            return "EXPIRED"
+        return "VALID"
+
+    def app_report(self, validation_id: str) -> Optional[Dict[str, Any]]:
+        """An app validation with its queue position and current validity; None for any other id."""
+        record = self.report(validation_id)
+        if not record or not record.get("player_id"):
+            return None
+        if record["job_status"] == "QUEUED":
+            order = list(self._order)
+            record["queue_position"] = order.index(validation_id) + 1 if validation_id in order else 1
+        record["setup_validity"] = self.validity(record)
+        if record["setup_validity"] in ("EXPIRED", "SUPERSEDED"):
+            record.update(setup_ready=False, can_start_analysis=False)
+        return record
+
+    def check_setup(self, validation_id: str, owner: Dict[str, str]) -> Optional[Tuple[str, str]]:
+        """Why this validation may not be used for a bowling upload, as (code, message); None if it may."""
+        record = self.report(validation_id)
+        if not record or not record.get("player_id"):
+            return "SETUP_UNKNOWN", "Unknown validation_id."
+        if record.get("job_status") != "COMPLETED":
+            return "SETUP_NOT_COMPLETED", "The camera setup validation has not finished."
+        if record.get("validation_status") != "PASS":
+            return "SETUP_FAILED", "The camera setup did not pass validation."
+        must_match = ["operator_id", "venue_id", "device_id"]
+        if not (record.get("venue_id") and record.get("device_id")):
+            must_match.append("player_id")          # not tied to one camera: only the same player
+        wrong = [k for k in must_match if record.get(k) and owner.get(k) != record[k]]
+        if wrong:
+            return "SETUP_MISMATCH", f"This camera setup belongs to a different {', '.join(wrong)}."
+        state = self.validity(record)
+        if state == "SUPERSEDED":
+            return "SETUP_SUPERSEDED", "This camera setup was validated again. Use the newest validation_id."
+        if state == "EXPIRED":
+            return "SETUP_EXPIRED", "The camera setup validation has expired. Validate again."
+        return None
 
     def report(self, validation_id: str) -> Optional[Dict[str, Any]]:
         if not _ID_RE.match(validation_id):

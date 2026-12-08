@@ -1,0 +1,8 @@
+{
+  "request": "POST /api/app/analyze  (multipart: player_id, video, validation_id, operator_id, venue_id, device_id)",
+  "http_status": 400,
+  "response": {
+    "success": false,
+    "message": "The uploaded file is not a readable video."
+  }
+}

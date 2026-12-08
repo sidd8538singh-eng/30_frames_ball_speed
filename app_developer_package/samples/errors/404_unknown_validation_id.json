@@ -1,0 +1,8 @@
+{
+  "request": "GET /api/app/setup-validation/{validation_id}",
+  "http_status": 404,
+  "response": {
+    "success": false,
+    "message": "Unknown validation_id."
+  }
+}

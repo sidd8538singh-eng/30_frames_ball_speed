@@ -1,0 +1,12 @@
+{
+  "request": "GET /api/app/result/{request_id}",
+  "http_status": 200,
+  "response": {
+    "success": false,
+    "request_id": "8a62da5f6c074227a9043de0249282c6",
+    "player_id": "PLAYER123",
+    "status": "FAILED",
+    "setup_validation_id": "3e7738caf91945fb9942adcc0fb06c9e",
+    "message": "Could not analyse this video: Video has fewer than 2 decodable frames: <server file path>"
+  }
+}

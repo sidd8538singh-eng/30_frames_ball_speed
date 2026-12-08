@@ -7,6 +7,7 @@ the wicket boxes. Everything else is the real code path. Nothing is written insi
 
 import io
 import os
+import queue
 import shutil
 import sys
 import tempfile
@@ -25,6 +26,7 @@ for _p in (ROOT_DIR, os.path.join(ROOT_DIR, "tests")):
 from fastapi.testclient import TestClient  # noqa: E402
 
 import backend.app as app_module  # noqa: E402
+import backend.app_api as app_api  # noqa: E402
 import backend.setup_validation_api as api  # noqa: E402
 import backend.setup_validation_service as svc  # noqa: E402
 import setup_validation_synth as synth  # noqa: E402
@@ -241,9 +243,11 @@ class ApiAndStatus(unittest.TestCase):
 
     def wait(self, validation_id):
         for _ in range(600):
-            report = self.client.get(f"/api/setup-validation/{validation_id}").json()
+            report = self.manager.report(validation_id)
             if report["job_status"] == "COMPLETED" and not self.manager._run_lock.locked():
-                return report
+                if report.get("player_id"):
+                    return report
+                return self.client.get(f"/api/setup-validation/{validation_id}").json()
             time.sleep(0.2)
         self.fail("validation did not finish")
 
@@ -405,6 +409,8 @@ class ApiAndStatus(unittest.TestCase):
         preview = report["diagnostics"]["preview_image"]
         self.assertTrue(preview.endswith(f"{self.APP}/{validation_id}/preview"), preview)
         self.assertEqual(self.client.get(preview, headers=self.KEY).status_code, 200)
+        for keyless in (f"/api/setup-validation/{validation_id}", f"/api/setup-validation/{validation_id}/preview"):
+            self.assertEqual(self.client.get(keyless).status_code, 404, keyless)
 
         mine = self.app_status("p1")
         self.assertEqual((mine["setup_status"], mine["validation_id"]), ("READY", validation_id))
@@ -426,12 +432,8 @@ class ApiAndStatus(unittest.TestCase):
         self.assertEqual(self.client.get(f"{self.APP}/status?player_id=..%2Fx", headers=self.KEY).status_code, 400)
         with mock.patch.dict(os.environ, {"APP_MAX_UPLOAD_MB": "0"}):
             self.assertEqual(self.app_upload({"player_id": "p1"}).status_code, 413)
-        self.manager._run_lock.acquire()
-        try:
-            busy = self.app_upload({"player_id": "p1"})
-        finally:
-            self.manager._run_lock.release()
-        self.assertEqual((busy.status_code, busy.json()["success"]), (409, False))
+        for field in ("operator_id", "device_id", "venue_id"):
+            self.assertEqual(self.app_upload({"player_id": "p1", field: "../x"}).status_code, 400, field)
         self.assertEqual(self.app_status("p1")["setup_status"], "NOT_CHECKED")
 
     def test_app_interrupted_validation_stays_with_its_player(self):
@@ -441,6 +443,155 @@ class ApiAndStatus(unittest.TestCase):
                                                              "validation_timestamp": None})
         self.assertEqual(self.app_status("p1")["setup_status"], "NOT_READY")
         self.assertEqual(self.status()["setup_status"], "NOT_CHECKED")
+
+    # -- queue, camera setup ownership, expiry and the speed API ---------------
+    def validated(self, **data):
+        response = self.app_upload({"player_id": "p1", **data})
+        self.assertEqual(response.status_code, 202, response.text)
+        validation_id = response.json()["validation_id"]
+        self.wait(validation_id)
+        return validation_id
+
+    def app_report(self, validation_id):
+        return self.client.get(f"{self.APP}/{validation_id}", headers=self.KEY).json()
+
+    def quiet_speed_api(self):
+        """Uploads are accepted into temporary folders and never analysed."""
+        folder = tempfile.mkdtemp(dir=TMP)
+        for target, value in (("JOBS_DIR", os.path.join(folder, "jobs")), ("INPUT_DIR", os.path.join(folder, "in")),
+                              ("RESULTS_DIR", os.path.join(folder, "out")), ("_jobs", queue.Queue()),
+                              ("start_worker", lambda: None)):
+            patcher = mock.patch.object(app_api, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def bowl(self, **data):
+        with open(good_video(), "rb") as fh:
+            return self.client.post("/api/app/analyze", data={"player_id": "p1", **data}, headers=self.KEY,
+                                    files={"video": ("ball.mp4", fh, "video/mp4")})
+
+    def refused(self, code, **data):
+        response = self.bowl(**data)
+        self.assertEqual((response.status_code, response.json().get("code")), (412, code), response.text)
+
+    def test_app_uploads_are_queued_while_another_validation_runs(self):
+        self.with_app_key()
+        self.manager._run_lock.acquire()
+        try:
+            first = self.app_upload({"player_id": "p1"})
+            second = self.app_upload({"player_id": "p2"})
+            self.assertEqual((first.status_code, second.status_code), (202, 202))
+            ids = [r.json()["validation_id"] for r in (first, second)]
+            self.assertEqual([(self.app_report(i)["job_status"], self.app_report(i)["queue_position"]) for i in ids],
+                             [("QUEUED", 1), ("QUEUED", 2)])
+            self.assertEqual(self.app_status("p2")["setup_status"], "VALIDATING")     # waiting, not interrupted
+            with mock.patch.dict(os.environ, {"APP_SETUP_QUEUE_LIMIT": "2"}):
+                self.assertEqual(self.app_upload({"player_id": "p3"}).status_code, 429)
+        finally:
+            self.manager._run_lock.release()
+        for validation_id in ids:
+            self.wait(validation_id)
+            self.assertTrue(self.app_report(validation_id)["setup_ready"])
+        self.assertEqual(self.app_status("p3")["setup_status"], "NOT_CHECKED")
+
+    def test_app_queue_survives_a_restart(self):
+        self.with_app_key()
+        with mock.patch.object(self.manager, "_ensure_worker"):              # the server stops before working
+            validation_id = self.app_upload({"player_id": "p1"}).json()["validation_id"]
+        lost = "c" * 32                                                      # its video is gone
+        self.manager._write(self.manager._report_path(lost), {"validation_id": lost, "player_id": "p2",
+                                                             "job_status": "PROCESSING", "test_video": {}})
+        restarted = self.new_manager()
+        with mock.patch.object(api, "manager", restarted):
+            restarted.resume()
+            for _ in range(600):
+                if restarted.report(validation_id)["job_status"] == "COMPLETED":
+                    break
+                time.sleep(0.2)
+            self.assertTrue(self.app_report(validation_id)["setup_ready"])
+            self.assertIn("interrupted", restarted.report(lost)["error"])
+
+    def test_app_setup_expires(self):
+        self.with_app_key()
+        self.quiet_speed_api()
+        with mock.patch.dict(os.environ, {"SETUP_VALIDITY_HOURS": "0.0000001"}):
+            validation_id = self.validated()
+        time.sleep(0.05)
+        report = self.app_report(validation_id)
+        self.assertEqual((report["validation_status"], report["setup_validity"], report["setup_ready"],
+                          report["can_start_analysis"]), ("PASS", "EXPIRED", False, False))
+        self.assertEqual(self.app_status("p1")["setup_status"], "EXPIRED")
+        self.refused("SETUP_EXPIRED", validation_id=validation_id)
+
+    def test_speed_upload_checks_the_camera_setup(self):
+        self.with_app_key()
+        self.quiet_speed_api()
+        camera = {"operator_id": "op1", "device_id": "phone1", "venue_id": "ground1"}
+        validation_id = self.validated(**camera)
+        report = self.app_report(validation_id)
+        self.assertEqual((report["setup_validity"], report["venue_id"], report["device_id"]),
+                         ("VALID", "ground1", "phone1"))
+        self.assertTrue(report["expires_at"])
+
+        accepted = self.bowl(validation_id=validation_id, player_id="another_player", **camera)
+        self.assertEqual(accepted.status_code, 202, accepted.text)
+        self.assertEqual(accepted.json()["setup_validation_id"], validation_id)
+        result = self.client.get(f"/api/app/result/{accepted.json()['request_id']}", headers=self.KEY).json()
+        self.assertEqual(result["setup_validation_id"], validation_id)
+
+        for field in camera:
+            self.refused("SETUP_MISMATCH", validation_id=validation_id, **{**camera, field: "other"})
+        self.refused("SETUP_MISMATCH", validation_id=validation_id)           # no setup ids at all
+        self.refused("SETUP_UNKNOWN", validation_id="d" * 32, **camera)
+        website = self.run_setup(good_video())["validation_id"]
+        self.refused("SETUP_UNKNOWN", validation_id=website)
+
+        newer = self.validated(player_id="p9", **camera)                      # same camera checked again
+        self.refused("SETUP_SUPERSEDED", validation_id=validation_id, **camera)
+        self.assertEqual(self.app_status("p1")["setup_status"], "SUPERSEDED")
+        self.assertEqual(self.bowl(validation_id=newer, **camera).status_code, 202)
+
+    def test_speed_upload_setup_rules(self):
+        self.with_app_key()
+        self.quiet_speed_api()
+        # existing app builds send no validation_id: unchanged unless the server requires one
+        plain = self.bowl()
+        self.assertEqual(plain.status_code, 202, plain.text)
+        self.assertNotIn("setup_validation_id", plain.json())
+        with mock.patch.dict(os.environ, {"APP_REQUIRE_SETUP_VALIDATION": "true"}):
+            self.refused("SETUP_REQUIRED")
+        own = self.validated()                                               # no venue/device: this player only
+        self.assertEqual(self.bowl(validation_id=own).status_code, 202)
+        self.refused("SETUP_MISMATCH", validation_id=own, player_id="p2")
+        with mock.patch.object(self.manager, "_ensure_worker"):
+            waiting = self.app_upload({"player_id": "p4"}).json()["validation_id"]
+        self.refused("SETUP_NOT_COMPLETED", validation_id=waiting, player_id="p4")
+        failed = "e" * 32
+        self.manager._interrupted({"validation_id": failed, "player_id": "p1", "test_video": {}})
+        self.refused("SETUP_FAILED", validation_id=failed)
+
+    def test_speed_result_flags_what_must_not_be_published(self):
+        self.with_app_key()
+        self.quiet_speed_api()
+        confirmed, unconfirmed = "main bowler box top at highest point", "first ball detection (no bowler data)"
+        cases = [("MEASURED", 112.0, confirmed, []),
+                 ("MEASURED", 55.2, unconfirmed, ["BOWLER_RELEASE_NOT_CONFIRMED"]),     # e.g. a hand throw
+                 ("NOT_MEASURED", None, confirmed, ["NOT_MEASURED"])]
+        for status, speed, method, blockers in cases:
+            request_id = self.bowl().json()["request_id"]
+            res = {"status": status, "release_speed_kmh": speed, "reconstruction": {"release": {"method": method}}}
+            with mock.patch.object(app_api, "_run_pipeline", lambda *args: res):
+                app_api._process(request_id)
+            result = self.client.get(f"/api/app/result/{request_id}", headers=self.KEY).json()
+            self.assertEqual((result["publishable"], result["publish_blockers"]), (not blockers, blockers))
+            self.assertEqual((result["speed_type"], result["speed"]["release_kmh"]), (status, speed))
+
+        old = app_api._load_job(request_id)                    # a result saved before this field existed
+        del old["publish_blockers"]
+        app_api._save_job(old)
+        result = self.client.get(f"/api/app/result/{request_id}", headers=self.KEY).json()
+        self.assertNotIn("publishable", result)
+
 
 if __name__ == "__main__":
     unittest.main()

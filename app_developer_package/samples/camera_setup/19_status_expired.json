@@ -1,0 +1,13 @@
+{
+  "request": "GET /api/app/setup-validation/status?player_id={player_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "player_id": "PLAYER_C",
+    "setup_status": "EXPIRED",
+    "setup_ready": false,
+    "validation_id": "963acd21eae94ae5bc007d80bad17b87",
+    "validation_timestamp": "2026-12-08T06:52:26.407045+00:00",
+    "expires_at": "2026-12-08T10:52:26.407045+00:00"
+  }
+}

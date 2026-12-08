@@ -1,0 +1,23 @@
+{
+  "request": "GET /api/app/setup-validation/{validation_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "validation_id": "ce49d8a7535140148c53bd2d65436baa",
+    "job_status": "QUEUED",
+    "progress_pct": 0.0,
+    "stage": "Waiting in queue",
+    "validation_status": null,
+    "setup_ready": false,
+    "can_start_analysis": false,
+    "test_video": {
+      "filename": "setup.mp4"
+    },
+    "player_id": "PLAYER456",
+    "device_id": "PHONE2",
+    "venue_id": "GROUND1",
+    "queued_at": "2026-12-08T11:49:08.013104+00:00",
+    "queue_position": 2,
+    "setup_validity": null
+  }
+}

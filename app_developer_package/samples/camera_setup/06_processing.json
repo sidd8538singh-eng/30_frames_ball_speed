@@ -1,0 +1,24 @@
+{
+  "request": "GET /api/app/setup-validation/{validation_id}",
+  "http_status": 200,
+  "response": {
+    "success": true,
+    "validation_id": "98c3efef616e4191afa6fcb34f4cda59",
+    "job_status": "PROCESSING",
+    "progress_pct": 5,
+    "stage": "Decoding the setup test video",
+    "validation_status": null,
+    "setup_ready": false,
+    "can_start_analysis": false,
+    "test_video": {
+      "filename": "setup.mp4"
+    },
+    "player_id": "PLAYER123",
+    "operator_id": "OP1",
+    "device_id": "PHONE1",
+    "venue_id": "GROUND1",
+    "queued_at": "2026-12-08T11:49:07.938005+00:00",
+    "attempts": 1,
+    "setup_validity": null
+  }
+}

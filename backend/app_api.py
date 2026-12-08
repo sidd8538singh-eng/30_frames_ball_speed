@@ -2,12 +2,16 @@
 Mobile app API: upload a delivery video with a player_id, analyse it automatically,
 return the speed as JSON together with the input, output, report, and debug URLs.
 
-    POST /api/app/analyze              multipart: player_id, video
+    POST /api/app/analyze              multipart: player_id, video, optional validation_id (camera setup
+                                       check) with operator_id, device_id, venue_id
     GET  /api/app/result/{request_id}
     GET  /api/app/video/{request_id}?type=input|output
     GET  /api/app/artifact/{request_id}/{artifact_name}
 
 All routes need the header X-API-Key (env APP_API_KEY).
+A validation_id that is unknown, failed, expired, replaced or belongs to another setup is refused (412).
+It stays optional unless env APP_REQUIRE_SETUP_VALIDATION is true, so earlier app builds keep working.
+A completed result also says whether it may be published unattended (publishable, publish_blockers).
 Videos are analysed one at a time; job state is kept on disk and resumed after a restart.
 """
 
@@ -24,7 +28,7 @@ import sys
 import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import cv2
 from fastapi import APIRouter, File, Form, Header, Request, UploadFile
@@ -81,8 +85,8 @@ def _max_upload_bytes() -> int:
     return int(os.getenv("APP_MAX_UPLOAD_MB", "200")) * 1024 * 1024
 
 
-def _error(code: int, message: str, **extra: Any) -> JSONResponse:
-    return JSONResponse(status_code=code, content={"success": False, "message": message, **extra})
+def _error(status: int, message: str, **extra: Any) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"success": False, "message": message, **extra})
 
 
 def _check_key(key: Optional[str]) -> Optional[JSONResponse]:
@@ -92,6 +96,31 @@ def _check_key(key: Optional[str]) -> Optional[JSONResponse]:
     if not key or not hmac.compare_digest(key.encode(), expected.encode()):
         return _error(401, "Missing or wrong API key.")
     return None
+
+
+def _setup_owner(player_id: str, **ids: Optional[str]) -> Tuple[Dict[str, str], Optional[str]]:
+    """player_id plus whichever of operator_id, device_id and venue_id were sent, and the first problem."""
+    owner = {"player_id": player_id}
+    for name, value in ids.items():
+        value = (value or "").strip()
+        if value:
+            if not PLAYER_ID_RE.match(value):
+                return owner, f"{name}: letters, numbers, '-' or '_' only (max 64)."
+            owner[name] = value
+    return owner, None
+
+
+def _setup_manager():
+    """The Camera Setup Validation manager (imported late: that module imports this one)."""
+    try:
+        from . import setup_validation_api
+    except ImportError:
+        import setup_validation_api
+    return setup_validation_api.manager
+
+
+def _setup_required() -> bool:
+    return os.getenv("APP_REQUIRE_SETUP_VALIDATION", "").strip().lower() in ("1", "true", "yes")
 
 
 def _job_path(request_id: str) -> str:
@@ -187,6 +216,17 @@ def _run_pipeline(video_path: str, output_dir: str, player_id: str, request_id: 
     )
 
 
+def _publish_blockers(res: Dict[str, Any], speed: Optional[float]) -> list:
+    """Why a result should not be published as a bowling speed without a person checking it. The engine can
+    measure any ball that flies down the pitch, so a speed also needs the bowler seen releasing it."""
+    if res.get("status") != "MEASURED" or not speed:
+        return ["NOT_MEASURED"]
+    release = (res.get("reconstruction") or {}).get("release") or {}
+    if not str(release.get("method", "")).startswith(("main bowler", "manual")):
+        return ["BOWLER_RELEASE_NOT_CONFIRMED"]
+    return []
+
+
 def _output_dir(job: Dict[str, Any]) -> str:
     """Result folder of a job. Jobs created before ball numbering use the request_id."""
     folder = f"ball{job['ball']}" if job.get("ball") else job.get("request_id", "")
@@ -240,6 +280,7 @@ def _process(request_id: str) -> None:
             speed_type=res.get("status"),
             speed_method=res.get("speed_method"),
             quality_score=res.get("qc_score"),
+            publish_blockers=_publish_blockers(res, final_speed),
             message=None if final_speed else (res.get("rejection_reason") or "Speed could not be measured."),
             output_path=output_path,
             artifact_paths=artifact_paths,
@@ -292,6 +333,10 @@ def analyze(
     player_id: Optional[str] = Form(None),
     video: Optional[UploadFile] = File(None),
     x_api_key: Optional[str] = Header(None),
+    validation_id: Optional[str] = Form(None),
+    operator_id: Optional[str] = Form(None),
+    device_id: Optional[str] = Form(None),
+    venue_id: Optional[str] = Form(None),
 ):
     denied = _check_key(x_api_key)
     if denied:
@@ -305,6 +350,18 @@ def analyze(
     ext = os.path.splitext(video.filename)[1].lower()
     if ext not in VIDEO_TYPES:
         return _error(400, "video must be .mp4, .mov, .webm or .avi.")
+
+    owner, problem = _setup_owner(player_id, operator_id=operator_id, device_id=device_id, venue_id=venue_id)
+    if problem:
+        return _error(400, problem)
+    validation_id = (validation_id or "").strip()
+    if validation_id:
+        refused = _setup_manager().check_setup(validation_id, owner)
+        if refused:
+            return _error(412, refused[1], code=refused[0])
+    elif _setup_required():
+        return _error(412, "A camera setup validation_id is required.", code="SETUP_REQUIRED")
+    setup = {"setup_validation_id": validation_id} if validation_id else {}
 
     request_id = uuid.uuid4().hex
     player_dir = os.path.join(INPUT_DIR, player_id)
@@ -340,10 +397,12 @@ def analyze(
         "input_path": input_path,
         "ball": ball,
         "created_at": datetime.now(timezone.utc).isoformat(),
+        **{k: v for k, v in owner.items() if k != "player_id"},
+        **setup,
     })
     start_worker()
     _jobs.put(request_id)
-    return {"success": True, "request_id": request_id, "player_id": player_id, "status": "PROCESSING"}
+    return {"success": True, "request_id": request_id, "player_id": player_id, "status": "PROCESSING", **setup}
 
 
 @router.get("/result/{request_id}")
@@ -356,6 +415,8 @@ def result(request_id: str, request: Request, x_api_key: Optional[str] = Header(
         return _error(404, "Unknown request_id.")
 
     base = {"request_id": request_id, "player_id": job["player_id"], "status": job["status"]}
+    if job.get("setup_validation_id"):
+        base["setup_validation_id"] = job["setup_validation_id"]
     if job["status"] == "PROCESSING":
         return {"success": True, **base}
     if job["status"] == "FAILED":
@@ -384,6 +445,9 @@ def result(request_id: str, request: Request, x_api_key: Optional[str] = Header(
         "output_video_url": f"{video_url}?type=output" if job.get("output_path") else None,
         "json_report_url": outputs.get("json_report"),
         "outputs": outputs,
+        # absent for results analysed before this was recorded
+        **({"publishable": not job["publish_blockers"], "publish_blockers": job["publish_blockers"]}
+           if "publish_blockers" in job else {}),
     }
 
 
