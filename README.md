@@ -1,6 +1,5 @@
-<<<<<<< HEAD
 # PRO CORPORATE LEAGUE: Cricket Bowling Speed Analyzer
-## Production-Grade Cricket Ball Speed Measurement System (Zoota Style)
+## Production-Grade Cricket Ball Speed Measurement System 
 
 A production-oriented computer vision and camera calibration system for calculating 3D cricket bowling velocity and release speed in km/h from fixed broadcast camera footage or live camera feeds behind the bowler.
 
@@ -214,6 +213,3 @@ python cricket_ball_speed/tests/run_all.py
 # 2. Run all 20 FastAPI REST endpoints & DRS engine integration tests
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
-=======
-# Ball_test_speed_
->>>>>>> origin/main
