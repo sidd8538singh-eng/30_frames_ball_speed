@@ -854,7 +854,8 @@ class ValidationBusy(RuntimeError):
 
 
 class SetupValidationManager:
-    """One validation at a time. The latest result is the application's setup status."""
+    """One validation at a time. The latest result is the setup status: one for the website, and one per
+    player for the mobile app (a player_id never changes the website's status)."""
 
     def __init__(self, storage_dir: str = STORAGE_DIR, model_loader: Optional[Callable[[], Dict[str, Any]]] = None):
         self.storage_dir = storage_dir
@@ -903,8 +904,14 @@ class SetupValidationManager:
     def _status_path(self) -> str:
         return os.path.join(self.storage_dir, "status.json")
 
+    def _status_file(self, player_id: Optional[str] = None) -> str:
+        """player_id must already be validated: it becomes a file name."""
+        if player_id:
+            return os.path.join(self.storage_dir, "players", f"{player_id}.json")
+        return self._status_path
+
     # -- public --------------------------------------------------------------
-    def start(self, filename: str, stream: Any, max_bytes: int) -> str:
+    def start(self, filename: str, stream: Any, max_bytes: int, player_id: Optional[str] = None) -> str:
         if not self._run_lock.acquire(blocking=False):
             raise ValidationBusy("A setup validation is already running.")
         try:
@@ -926,11 +933,14 @@ class SetupValidationManager:
             record = {"validation_id": validation_id, "job_status": "PROCESSING", "progress_pct": 0.0,
                       "stage": "Starting", "validation_status": None, "setup_ready": False,
                       "can_start_analysis": False, "test_video": {"filename": os.path.basename(filename)}}
+            if player_id:
+                record["player_id"] = player_id
             self._write(self._report_path(validation_id), record)
             self._running_id = validation_id
             # A revalidation in progress is not a verified setup.
-            self._write(self._status_path, {"setup_status": "VALIDATING", "setup_ready": False,
-                                            "validation_id": validation_id, "validation_timestamp": None})
+            self._write(self._status_file(player_id), {"setup_status": "VALIDATING", "setup_ready": False,
+                                                       "validation_id": validation_id,
+                                                       "validation_timestamp": None})
             threading.Thread(target=self._run, args=(record, video_path), daemon=True,
                              name="setup-validation").start()
             return validation_id
@@ -988,23 +998,25 @@ class SetupValidationManager:
                          "calibration": result.get("calibration")},
         )
         self._write(self._report_path(validation_id), record)
-        self._write(self._status_path, {"setup_status": "READY" if ready else "NOT_READY", "setup_ready": ready,
-                                        "validation_id": validation_id, "validation_timestamp": timestamp})
+        self._write(self._status_file(record.get("player_id")),
+                    {"setup_status": "READY" if ready else "NOT_READY", "setup_ready": ready,
+                     "validation_id": validation_id, "validation_timestamp": timestamp})
 
-    def status(self) -> Dict[str, Any]:
-        latest = self._read(self._status_path)
+    def status(self, player_id: Optional[str] = None) -> Dict[str, Any]:
+        path = self._status_file(player_id)
+        latest = self._read(path)
         if latest is None:
             return {"setup_status": "NOT_CHECKED", "setup_ready": False, "validation_id": None,
                     "validation_timestamp": None}
         if latest["setup_status"] == "VALIDATING" and latest["validation_id"] != self._running_id:
-            latest = self._read(self._status_path)      # it may have just finished
+            latest = self._read(path)                   # it may have just finished
             if latest["setup_status"] == "VALIDATING":
                 checks = {k: {**_check(False, "not verified: the validation was interrupted"), "label": v}
                           for k, v in CHECK_LABELS.items()}
                 record = self.report(latest["validation_id"]) or {"validation_id": latest["validation_id"],
-                                                                  "test_video": {}}
+                                                                  "test_video": {}, "player_id": player_id}
                 self._finish(record, {"checks": checks, "error": "the validation was interrupted"})
-                latest = self._read(self._status_path)
+                latest = self._read(path)
         return latest
 
     def report(self, validation_id: str) -> Optional[Dict[str, Any]]:

@@ -81,11 +81,12 @@ start_app_worker()
 
 # Camera Setup Validation (/api/setup-validation): separate from speed analysis
 try:
-    from .setup_validation_api import router as setup_validation_router
+    from .setup_validation_api import app_router as app_setup_validation_router, router as setup_validation_router
 except ImportError:
-    from setup_validation_api import router as setup_validation_router
+    from setup_validation_api import app_router as app_setup_validation_router, router as setup_validation_router
 
 app.include_router(setup_validation_router)
+app.include_router(app_setup_validation_router)       # /api/app/setup-validation, needs X-API-Key
 
 
 @app.middleware("http")

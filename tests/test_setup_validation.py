@@ -364,5 +364,83 @@ class ApiAndStatus(unittest.TestCase):
         self.assertEqual(self.status()["setup_status"], "NOT_CHECKED")
 
 
+    # -- mobile app routes: /api/app/setup-validation --------------------------
+    KEY = {"X-API-Key": "test-app-key"}
+    APP = "/api/app/setup-validation"
+
+    def with_app_key(self):
+        patcher = mock.patch.dict(os.environ, {"APP_API_KEY": "test-app-key"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def app_upload(self, data, headers=None, with_file=True):
+        with open(good_video(), "rb") as fh:
+            files = {"file": ("good.mp4", fh, "video/mp4")} if with_file else None
+            return self.client.post(self.APP, data=data, files=files,
+                                    headers=self.KEY if headers is None else headers)
+
+    def app_status(self, player_id):
+        return self.client.get(f"{self.APP}/status", params={"player_id": player_id}, headers=self.KEY).json()
+
+    def test_app_routes_need_the_api_key(self):
+        urls = [f"{self.APP}/status?player_id=p1", f"{self.APP}/{'a' * 32}", f"{self.APP}/{'a' * 32}/preview"]
+        with mock.patch.dict(os.environ, {"APP_API_KEY": ""}):
+            self.assertEqual(self.app_upload({"player_id": "p1"}).status_code, 503)
+        self.with_app_key()
+        for headers in ({}, {"X-API-Key": "wrong"}):
+            self.assertEqual(self.app_upload({"player_id": "p1"}, headers=headers).status_code, 401)
+            for url in urls:
+                self.assertEqual(self.client.get(url, headers=headers).status_code, 401, url)
+        self.assertEqual(self.app_status("p1")["setup_status"], "NOT_CHECKED")   # nothing was started
+
+    def test_app_validation_keeps_one_status_per_player(self):
+        self.with_app_key()
+        started = self.app_upload({"player_id": "p1"})
+        self.assertEqual(started.status_code, 202, started.text)
+        validation_id = started.json()["validation_id"]
+        self.wait(validation_id)
+
+        report = self.client.get(f"{self.APP}/{validation_id}", headers=self.KEY).json()
+        self.assertEqual((report["success"], report["player_id"], report["setup_ready"]), (True, "p1", True))
+        preview = report["diagnostics"]["preview_image"]
+        self.assertTrue(preview.endswith(f"{self.APP}/{validation_id}/preview"), preview)
+        self.assertEqual(self.client.get(preview, headers=self.KEY).status_code, 200)
+
+        mine = self.app_status("p1")
+        self.assertEqual((mine["setup_status"], mine["validation_id"]), ("READY", validation_id))
+        self.assertEqual(self.app_status("p2")["setup_status"], "NOT_CHECKED")
+        self.assertEqual(self.status()["setup_status"], "NOT_CHECKED")           # website untouched
+
+        website = self.run_setup(good_video())
+        self.assertNotIn("player_id", website)
+        self.assertEqual(self.app_status("p1"), mine)
+        url = f"{self.APP}/{website['validation_id']}"
+        self.assertEqual(self.client.get(url, headers=self.KEY).status_code, 404)
+        self.assertEqual(self.client.get(f"{url}/preview", headers=self.KEY).status_code, 404)
+
+    def test_app_request_errors(self):
+        self.with_app_key()
+        for data in ({}, {"player_id": "../status"}, {"player_id": "a b"}, {"player_id": "x" * 65}):
+            self.assertEqual(self.app_upload(data).status_code, 400, data)
+        self.assertEqual(self.app_upload({"player_id": "p1"}, with_file=False).status_code, 400)
+        self.assertEqual(self.client.get(f"{self.APP}/status?player_id=..%2Fx", headers=self.KEY).status_code, 400)
+        with mock.patch.dict(os.environ, {"APP_MAX_UPLOAD_MB": "0"}):
+            self.assertEqual(self.app_upload({"player_id": "p1"}).status_code, 413)
+        self.manager._run_lock.acquire()
+        try:
+            busy = self.app_upload({"player_id": "p1"})
+        finally:
+            self.manager._run_lock.release()
+        self.assertEqual((busy.status_code, busy.json()["success"]), (409, False))
+        self.assertEqual(self.app_status("p1")["setup_status"], "NOT_CHECKED")
+
+    def test_app_interrupted_validation_stays_with_its_player(self):
+        self.with_app_key()
+        self.manager._write(self.manager._status_file("p1"), {"setup_status": "VALIDATING", "setup_ready": False,
+                                                             "validation_id": "b" * 32,
+                                                             "validation_timestamp": None})
+        self.assertEqual(self.app_status("p1")["setup_status"], "NOT_READY")
+        self.assertEqual(self.status()["setup_status"], "NOT_CHECKED")
+
 if __name__ == "__main__":
     unittest.main()
